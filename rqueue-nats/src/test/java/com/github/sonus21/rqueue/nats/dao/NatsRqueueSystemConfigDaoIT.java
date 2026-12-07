@@ -23,6 +23,8 @@ import io.nats.client.JetStreamApiException;
 import io.nats.client.KeyValueManagement;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -54,6 +56,22 @@ class NatsRqueueSystemConfigDaoIT extends AbstractJetStreamIT {
     c.setNumRetry(3);
     c.setVisibilityTimeout(30_000L);
     return c;
+  }
+
+  @Test
+  void queueDiscoveryIncludesOtherApplicationsAndOriginalNames() throws IOException {
+    NatsProvisioner dashboardProvisioner = new NatsProvisioner(
+        connection, connection.jetStreamManagement(), RqueueNatsConfig.defaults());
+    NatsRqueueSystemConfigDao dashboard = new NatsRqueueSystemConfigDao(
+        dashboardProvisioner, new RqJacksonSerDes(SerializationUtils.getObjectMapper()));
+    assertEquals(Collections.emptyList(), dashboard.getQueueNames());
+
+    dao.saveQConfig(sample("app-a", "queue-a"));
+    assertEquals(Collections.singletonList("queue-a"), dashboard.getQueueNames());
+    dao.saveQConfig(sample("app-b", "queue#b"));
+    assertEquals(
+        new HashSet<>(Arrays.asList("queue-a", "queue#b")),
+        new HashSet<>(dashboard.getQueueNames()));
   }
 
   @Test

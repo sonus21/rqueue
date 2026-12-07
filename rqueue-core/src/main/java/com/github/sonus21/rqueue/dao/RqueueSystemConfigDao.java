@@ -18,9 +18,18 @@ package com.github.sonus21.rqueue.dao;
 
 import com.github.sonus21.rqueue.models.db.QueueConfig;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 public interface RqueueSystemConfigDao {
+
+  /**
+   * Queue names discoverable from the shared configuration store, including other applications.
+   * Backends without configuration enumeration may retain the default empty result.
+   */
+  default List<String> getQueueNames() {
+    return Collections.emptyList();
+  }
 
   QueueConfig getConfigByName(String name);
 

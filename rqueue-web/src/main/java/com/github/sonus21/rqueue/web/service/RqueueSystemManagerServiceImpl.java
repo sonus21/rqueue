@@ -35,7 +35,9 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -56,12 +58,9 @@ public class RqueueSystemManagerServiceImpl implements RqueueSystemManagerServic
   private final RqueueMessageMetadataService rqueueMessageMetadataService;
 
   /**
-   * Redis-only DAO for the per-queue data wipe in {@link #deleteQueue(String)}. {@code required
-   * = false} so the bean wires on NATS too — there {@code deleteQueue} returns
-   * {@code code = 1 "not supported"} since JetStream has no equivalent atomic
-   * "delete-these-keys-and-set-this-config" primitive. Source-of-truth for the queue list now
-   * comes from {@link EndpointRegistry}, removing the previous Redis-only "set of queue names"
-   * key.
+   * Redis-only DAO for shared queue discovery and the data wipe in {@link #deleteQueue(String)}.
+   * Optional so the service also works on NATS, where discovery uses the shared system-config DAO
+   * and queue deletion is unsupported.
    */
   private final RqueueStringDao rqueueStringDao;
 
@@ -164,9 +163,11 @@ public class RqueueSystemManagerServiceImpl implements RqueueSystemManagerServic
     for (QueueDetail queueDetail : queueDetails) {
       queues[i++] = queueDetail.getName();
     }
-    // The previous Redis "set of queue names" cache (rqueueStringDao.appendToSet) is gone —
-    // EndpointRegistry.getActiveQueues() is the in-memory source of truth and works on every
-    // backend. The system-config DAO still persists the per-queue metadata below.
+    // Register every local queue, including those whose persisted config is unchanged.
+    // Other applications sharing Redis use this set to discover queues for the dashboard.
+    if (rqueueStringDao != null) {
+      rqueueStringDao.appendToSet(rqueueConfig.getQueuesKey(), queues);
+    }
     List<String> ids =
         Arrays.stream(queues).map(rqueueConfig::getQueueConfigKey).collect(Collectors.toList());
     List<QueueConfig> queueConfigs = rqueueSystemConfigDao.findAllQConfig(ids);
@@ -227,10 +228,12 @@ public class RqueueSystemManagerServiceImpl implements RqueueSystemManagerServic
 
   @Override
   public List<String> getQueues() {
-    // EndpointRegistry is the in-memory source of truth for active queue names; identical
-    // semantics to the previous Redis "set of queue names" key on a single instance, and it
-    // works on both backends without needing a per-backend Redis-set abstraction.
-    return new ArrayList<>(EndpointRegistry.getActiveQueues());
+    if (rqueueStringDao != null) {
+      return rqueueStringDao.readFromSet(rqueueConfig.getQueuesKey());
+    }
+    Set<String> queues = new LinkedHashSet<>(rqueueSystemConfigDao.getQueueNames());
+    queues.addAll(EndpointRegistry.getActiveQueues());
+    return new ArrayList<>(queues);
   }
 
   @Override

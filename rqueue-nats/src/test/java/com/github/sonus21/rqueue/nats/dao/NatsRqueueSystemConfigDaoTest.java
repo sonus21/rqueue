@@ -10,6 +10,7 @@
 package com.github.sonus21.rqueue.nats.dao;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,6 +69,53 @@ class NatsRqueueSystemConfigDaoTest {
   private static KeyValueEntry entry(byte[] value) {
     return mock(
         KeyValueEntry.class, inv -> "getValue".equals(inv.getMethod().getName()) ? value : null);
+  }
+
+  @Test
+  void getQueueNamesReadsSharedConfigsWithoutLocalCache()
+      throws IOException, JetStreamApiException, InterruptedException {
+    byte[] first = {1};
+    byte[] second = {2};
+    when(kv.keys()).thenReturn(Arrays.asList("queue-a", "queue_b", "missing", "invalid"));
+    when(kv.get("queue-a")).thenReturn(entry(first));
+    when(kv.get("queue_b")).thenReturn(entry(second));
+    when(kv.get("invalid")).thenReturn(entry(new byte[] {3}));
+    when(serdes.deserialize(first, QueueConfig.class)).thenReturn(config("id-a", "queue-a"));
+    when(serdes.deserialize(second, QueueConfig.class)).thenReturn(config("id-b", "queue#b"));
+    when(serdes.deserialize(new byte[] {3}, QueueConfig.class))
+        .thenThrow(new IOException("invalid config"));
+
+    assertEquals(Arrays.asList("queue-a", "queue#b"), dao.getQueueNames());
+
+    // Another application's newly registered queue is visible on the next request.
+    when(kv.keys()).thenReturn(Collections.singletonList("queue_b"));
+    assertEquals(Collections.singletonList("queue#b"), dao.getQueueNames());
+  }
+
+  @Test
+  void getQueueNamesEmptyBucket() throws IOException, JetStreamApiException, InterruptedException {
+    when(kv.keys()).thenReturn(Collections.emptyList());
+    assertTrue(dao.getQueueNames().isEmpty());
+  }
+
+  @Test
+  void getQueueNamesIoFailureReturnsEmpty()
+      throws IOException, JetStreamApiException, InterruptedException {
+    when(kv.keys()).thenThrow(new IOException("kv down"));
+    assertTrue(dao.getQueueNames().isEmpty());
+  }
+
+  @Test
+  void getQueueNamesInterruptedRestoresFlag()
+      throws IOException, JetStreamApiException, InterruptedException {
+    when(kv.keys()).thenThrow(new InterruptedException("interrupted"));
+    assertFalse(Thread.currentThread().isInterrupted());
+    try {
+      assertTrue(dao.getQueueNames().isEmpty());
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   // ---- getConfigByName (cached) ------------------------------------

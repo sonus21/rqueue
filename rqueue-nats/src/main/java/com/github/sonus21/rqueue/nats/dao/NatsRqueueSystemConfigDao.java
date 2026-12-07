@@ -22,6 +22,7 @@ import io.nats.client.api.KeyValueEntry;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
@@ -60,6 +61,27 @@ public class NatsRqueueSystemConfigDao implements RqueueSystemConfigDao {
 
   private KeyValue kv() throws IOException, JetStreamApiException {
     return provisioner.ensureKv(BUCKET_NAME, null);
+  }
+
+  @Override
+  public List<String> getQueueNames() {
+    try {
+      List<String> names = new ArrayList<>();
+      for (String key : kv().keys()) {
+        QueueConfig config = loadByKey(key);
+        if (config != null) {
+          // KV keys are sanitized; the persisted config retains the original queue name.
+          names.add(config.getName());
+        }
+      }
+      return names;
+    } catch (IOException | JetStreamApiException | InterruptedException e) {
+      log.log(Level.WARNING, "getQueueNames failed", e);
+      if (e instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
+      return Collections.emptyList();
+    }
   }
 
   @Override
