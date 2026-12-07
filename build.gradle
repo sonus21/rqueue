@@ -84,7 +84,7 @@ ext {
 
 subprojects {
     group = "com.github.sonus21"
-    version = "4.0.1"
+    version = "4.1.0"
 
     dependencies {
         // https://mvnrepository.com/artifact/org.springframework/spring-messaging

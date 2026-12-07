@@ -19,11 +19,10 @@ package com.github.sonus21.rqueue.utils;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import lombok.experimental.UtilityClass;
 
-public final class PriorityUtils {
-
-  private PriorityUtils() {}
-
+@UtilityClass
+public class PriorityUtils {
   public static Set<String> getNamesFromPriority(String queueName, Map<String, Integer> priority) {
     Set<String> keys = new HashSet<>();
     for (String key : priority.keySet()) {

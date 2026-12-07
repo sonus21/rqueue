@@ -22,12 +22,14 @@ import com.github.sonus21.rqueue.models.db.Execution;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import lombok.experimental.UtilityClass;
 import org.springframework.messaging.MessageHeaders;
 
 /**
  *
  */
-public final class RqueueMessageHeaders {
+@UtilityClass
+public class RqueueMessageHeaders {
 
   /**
    * This field is mapped to queue name, in the case of the Priority based queueing destination is
@@ -65,8 +67,6 @@ public final class RqueueMessageHeaders {
 
   private static final MessageHeaders emptyMessageHeaders =
       new MessageHeaders(Collections.emptyMap());
-
-  private RqueueMessageHeaders() {}
 
   public static MessageHeaders emptyMessageHeaders() {
     return emptyMessageHeaders;

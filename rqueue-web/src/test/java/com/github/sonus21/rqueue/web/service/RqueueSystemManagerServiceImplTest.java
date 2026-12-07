@@ -25,6 +25,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.github.sonus21.TestBase;
@@ -38,8 +40,11 @@ import com.github.sonus21.rqueue.models.db.QueueConfig;
 import com.github.sonus21.rqueue.models.event.RqueueBootstrapEvent;
 import com.github.sonus21.rqueue.service.RqueueMessageMetadataService;
 import com.github.sonus21.rqueue.utils.TestUtils;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
@@ -102,6 +107,76 @@ class RqueueSystemManagerServiceImplTest extends TestBase {
     verifyNoInteractions(rqueueSystemConfigDao);
   }
 
+  @Test
+  void sharedRedisDiscoversQueuesFromMultipleApplications() {
+    Set<String> sharedQueues = new HashSet<>();
+    String[] localQueues = EndpointRegistry.getActiveQueueDetails().stream()
+        .map(QueueDetail::getName)
+        .toArray(String[]::new);
+    doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
+    doAnswer(invocation -> {
+          sharedQueues.addAll(Arrays.asList(
+              (String) invocation.getArgument(1), (String) invocation.getArgument(2)));
+          return null;
+        })
+        .when(rqueueStringDao)
+        .appendToSet("__rq::queues", localQueues);
+    doAnswer(invocation -> {
+          sharedQueues.add(invocation.getArgument(1));
+          return null;
+        })
+        .when(rqueueStringDao)
+        .appendToSet("__rq::queues", normalQueue);
+    doAnswer(invocation -> new ArrayList<>(sharedQueues))
+        .when(rqueueStringDao)
+        .readFromSet("__rq::queues");
+
+    RqueueBootstrapEvent startup = new RqueueBootstrapEvent("Container", true);
+    rqueueSystemManagerService.onApplicationEvent(startup);
+
+    // A second application contributes a different queue to the same Redis set.
+    EndpointRegistry.delete();
+    EndpointRegistry.register(normalQueueDetail);
+    RqueueSystemManagerServiceImpl worker = new RqueueSystemManagerServiceImpl(
+        rqueueConfig, rqueueSystemConfigDao, rqueueMessageMetadataService, rqueueStringDao);
+    worker.onApplicationEvent(startup);
+
+    // A dashboard with no listeners must still see queues from both applications.
+    EndpointRegistry.delete();
+    assertEquals(
+        new HashSet<>(Arrays.asList(slowQueue, fastQueue, normalQueue)),
+        new HashSet<>(rqueueSystemManagerService.getQueues()));
+  }
+
+  @Test
+  void startupRegistersQueuesEvenWhenConfigsAreUnchanged() {
+    doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
+    doReturn(Arrays.asList(slowQueueConfig, fastQueueConfig))
+        .when(rqueueSystemConfigDao)
+        .findAllQConfig(anyCollection());
+    rqueueSystemManagerService.onApplicationEvent(new RqueueBootstrapEvent("Container", true));
+    verify(rqueueStringDao)
+        .appendToSet(
+            "__rq::queues",
+            EndpointRegistry.getActiveQueueDetails().stream()
+                .map(QueueDetail::getName)
+                .toArray(String[]::new));
+    verify(rqueueSystemConfigDao)
+        .registerQueueNames(EndpointRegistry.getActiveQueueDetails().stream()
+            .map(QueueDetail::getName)
+            .collect(java.util.stream.Collectors.toList()));
+    verify(rqueueSystemConfigDao, never()).saveAllQConfig(anyList());
+  }
+
+  @Test
+  void startupWithoutRedisPersistsConfigs() {
+    rqueueSystemManagerService = new RqueueSystemManagerServiceImpl(
+        rqueueConfig, rqueueSystemConfigDao, rqueueMessageMetadataService, null);
+    rqueueSystemManagerService.onApplicationEvent(new RqueueBootstrapEvent("Container", true));
+    verify(rqueueSystemConfigDao).saveAllQConfig(anyList());
+    verifyNoInteractions(rqueueStringDao);
+  }
+
   public void verifyConfigData(QueueConfig expectedConfig, QueueConfig queueConfig) {
     assertFalse(queueConfig.isDeleted());
     assertNull(queueConfig.getDeletedOn());
@@ -123,9 +198,6 @@ class RqueueSystemManagerServiceImplTest extends TestBase {
         .when(rqueueConfig)
         .getQueueConfigKey(anyString());
     RqueueBootstrapEvent event = new RqueueBootstrapEvent("Container", true);
-    // Note: rqueueStringDao.appendToSet(...) was removed from the impl as part of the
-    // backend-neutral refactor (queue names now come from EndpointRegistry instead of a
-    // Redis-only set). Only saveAllQConfig is exercised on the create path.
     doAnswer(invocation -> {
           List<QueueConfig> queueConfigs = invocation.getArgument(0);
           assertEquals(2, queueConfigs.size());

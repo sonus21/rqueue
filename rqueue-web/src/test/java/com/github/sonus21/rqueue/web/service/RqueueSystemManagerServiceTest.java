@@ -20,9 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.github.sonus21.TestBase;
 import com.github.sonus21.rqueue.CoreUnitTest;
@@ -40,7 +39,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
@@ -76,7 +74,7 @@ class RqueueSystemManagerServiceTest extends TestBase {
   public void init() {
     MockitoAnnotations.openMocks(this);
     // EndpointRegistry is a global static; clear it so other test classes that register
-    // queues don't leak state into these tests (the new getQueues() reads from it).
+    // queues don't leak state into these tests.
     EndpointRegistry.delete();
     rqueueSystemManagerService = new RqueueSystemManagerServiceImpl(
         rqueueConfig, rqueueSystemConfigDao, rqueueMessageMetadataService, rqueueStringDao);
@@ -102,27 +100,36 @@ class RqueueSystemManagerServiceTest extends TestBase {
 
   @Test
   void getQueues() {
-    // The new impl reads active queue names from EndpointRegistry rather than a Redis SET.
+    doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
+    assertEquals(Collections.emptyList(), rqueueSystemManagerService.getQueues());
+    EndpointRegistry.register(TestUtils.createQueueDetail("local-job"));
+    doReturn(Arrays.asList("local-job", "remote-job"))
+        .when(rqueueStringDao)
+        .readFromSet("__rq::queues");
+    assertEquals(Arrays.asList("local-job", "remote-job"), rqueueSystemManagerService.getQueues());
+  }
+
+  @Test
+  void getQueuesWithoutRedisIncludesSharedConfigsAndLocalQueues() {
+    rqueueSystemManagerService = new RqueueSystemManagerServiceImpl(
+        rqueueConfig, rqueueSystemConfigDao, rqueueMessageMetadataService, null);
     assertEquals(Collections.emptyList(), rqueueSystemManagerService.getQueues());
     EndpointRegistry.register(TestUtils.createQueueDetail("job"));
     assertEquals(Collections.singletonList("job"), rqueueSystemManagerService.getQueues());
+    doReturn(Arrays.asList("job", "remote-job")).when(rqueueSystemConfigDao).getQueueNames();
+    assertEquals(Arrays.asList("job", "remote-job"), rqueueSystemManagerService.getQueues());
+    EndpointRegistry.delete();
+    assertEquals(Arrays.asList("job", "remote-job"), rqueueSystemManagerService.getQueues());
+    verifyNoInteractions(rqueueStringDao);
   }
 
   @Test
   void getQueueConfigs() {
-    doAnswer(invocation -> {
-          String name = invocation.getArgument(0);
-          return "__rq::q-config::" + name;
-        })
-        .when(rqueueConfig)
-        .getQueueConfigKey(anyString());
-    EndpointRegistry.register(slowQueueDetail);
-    EndpointRegistry.register(fastQueueDetail);
+    doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
+    doReturn(Arrays.asList(slowQueue, fastQueue)).when(rqueueStringDao).readFromSet("__rq::queues");
     doReturn(Arrays.asList(slowQueueConfig, fastQueueConfig))
         .when(rqueueSystemConfigDao)
-        .findAllQConfig(EndpointRegistry.getActiveQueues().stream()
-            .map(TestUtils::getQueueConfigKey)
-            .collect(Collectors.toList()));
+        .getConfigByNames(Arrays.asList(slowQueue, fastQueue));
     assertEquals(
         Arrays.asList(slowQueueConfig, fastQueueConfig),
         rqueueSystemManagerService.getQueueConfigs());
@@ -130,19 +137,11 @@ class RqueueSystemManagerServiceTest extends TestBase {
 
   @Test
   void getSortedQueueConfigs() {
-    doAnswer(invocation -> {
-          String name = invocation.getArgument(0);
-          return "__rq::q-config::" + name;
-        })
-        .when(rqueueConfig)
-        .getQueueConfigKey(anyString());
-    EndpointRegistry.register(slowQueueDetail);
-    EndpointRegistry.register(fastQueueDetail);
+    doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
+    doReturn(Arrays.asList(slowQueue, fastQueue)).when(rqueueStringDao).readFromSet("__rq::queues");
     doReturn(Arrays.asList(slowQueueConfig, fastQueueConfig))
         .when(rqueueSystemConfigDao)
-        .findAllQConfig(EndpointRegistry.getActiveQueues().stream()
-            .map(TestUtils::getQueueConfigKey)
-            .collect(Collectors.toList()));
+        .getConfigByNames(Arrays.asList(slowQueue, fastQueue));
     assertEquals(
         Arrays.asList(fastQueueConfig, slowQueueConfig),
         rqueueSystemManagerService.getSortedQueueConfigs());
@@ -150,15 +149,9 @@ class RqueueSystemManagerServiceTest extends TestBase {
 
   @Test
   void getQueueConfig() {
-    doAnswer(invocation -> {
-          String name = invocation.getArgument(0);
-          return "__rq::q-config::" + name;
-        })
-        .when(rqueueConfig)
-        .getQueueConfigKey(anyString());
     doReturn(Collections.singletonList(slowQueueConfig))
         .when(rqueueSystemConfigDao)
-        .findAllQConfig(Collections.singletonList(TestUtils.getQueueConfigKey(slowQueue)));
+        .getConfigByNames(Collections.singletonList(slowQueue));
     assertEquals(slowQueueConfig, rqueueSystemManagerService.getQueueConfig(slowQueue));
   }
 }

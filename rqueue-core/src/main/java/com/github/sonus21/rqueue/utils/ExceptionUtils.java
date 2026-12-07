@@ -18,11 +18,10 @@ package com.github.sonus21.rqueue.utils;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import lombok.experimental.UtilityClass;
 
-public final class ExceptionUtils {
-
-  private ExceptionUtils() {}
-
+@UtilityClass
+public class ExceptionUtils {
   public static String getTraceback(Throwable e, int maxLength) {
     if (e == null) {
       return null;

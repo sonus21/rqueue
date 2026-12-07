@@ -374,6 +374,7 @@ relies on the bucket's `ttl` (NATS' name for `maxAge`), which is set once at buc
 
 | Bucket name                | Purpose                                                                 | TTL behaviour                                                                                                  | Created in                                                                                                                                                        |
 |----------------------------|-------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `rqueue-system-config` | Shared queue-name index derived from the configured key prefix and queues suffix. | No TTL. | `NatsRqueueSystemConfigDao` |
 | `rqueue-queue-config`      | Per-queue `QueueConfig` records (registered queues, DLQ wiring, flags). | No TTL. Entries persist until explicitly overwritten.                                                          | [`NatsRqueueSystemConfigDao`](rqueue-nats/src/main/java/com/github/sonus21/rqueue/nats/dao/NatsRqueueSystemConfigDao.java) (`@Conditional(NatsBackendCondition)`) |
 | `rqueue-jobs`              | `RqueueJob` execution history per message id.                           | TTL captured from the first `createJob`/`save` call's `expiry` argument; bucket-level so it applies uniformly. | [`NatsRqueueJobDao`](rqueue-nats/src/main/java/com/github/sonus21/rqueue/nats/dao/NatsRqueueJobDao.java)                                                          |
 | `rqueue-locks`             | Distributed locks (scheduler leadership, message-level locks).          | TTL captured from the first `acquireLock` call's `duration` argument.                                          | [`NatsRqueueLockManager`](rqueue-nats/src/main/java/com/github/sonus21/rqueue/nats/lock/NatsRqueueLockManager.java)                                               |
@@ -448,6 +449,7 @@ it created the bucket itself.
 
 ```bash
 # State that must persist (no TTL).
+nats kv add rqueue-system-config     --replicas=3 --storage=file
 nats kv add rqueue-queue-config       --replicas=3 --storage=file
 nats kv add rqueue-message-metadata   --replicas=3 --storage=file
 

@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import lombok.experimental.UtilityClass;
 
 /**
  * Stores all registered queue details
@@ -34,7 +35,8 @@ import java.util.stream.Collectors;
  * <p>this stores all the queue details mapped from {@link
  * com.github.sonus21.rqueue.annotation.RqueueListener}.
  */
-public final class EndpointRegistry {
+@UtilityClass
+public class EndpointRegistry {
 
   private static final Object lock = new Object();
   // composite key: "queueName" for single-consumer, "queueName##consumerName" for multi-consumer
@@ -46,8 +48,6 @@ public final class EndpointRegistry {
     String cn = qd.getConsumerName();
     return (cn != null && !cn.isEmpty()) ? qd.getName() + "##" + cn : qd.getName();
   }
-
-  private EndpointRegistry() {}
 
   /**
    * Get QueueDetail for the given queue. If queue is having priority than it should be called with

@@ -12,6 +12,7 @@ package com.github.sonus21.rqueue.nats.dao;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -23,11 +24,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.github.sonus21.rqueue.config.RqueueConfig;
 import com.github.sonus21.rqueue.models.db.QueueConfig;
 import com.github.sonus21.rqueue.nats.NatsUnitTest;
 import com.github.sonus21.rqueue.nats.internal.NatsProvisioner;
+import com.github.sonus21.rqueue.nats.kv.NatsKvBuckets;
 import com.github.sonus21.rqueue.serdes.RqueueSerDes;
 import io.nats.client.JetStreamApiException;
 import io.nats.client.KeyValue;
@@ -50,6 +54,8 @@ class NatsRqueueSystemConfigDaoTest {
   private NatsProvisioner provisioner;
   private RqueueSerDes serdes;
   private KeyValue kv;
+  private KeyValue index;
+  private static final String INDEX_KEY = "custom__queues";
   private NatsRqueueSystemConfigDao dao;
 
   @BeforeEach
@@ -58,7 +64,12 @@ class NatsRqueueSystemConfigDaoTest {
     serdes = mock(RqueueSerDes.class);
     kv = mock(KeyValue.class);
     when(provisioner.ensureKv(anyString(), nullable(Duration.class))).thenReturn(kv);
-    dao = new NatsRqueueSystemConfigDao(provisioner, serdes);
+    index = mock(KeyValue.class);
+    when(provisioner.ensureKv(eq(NatsKvBuckets.SYSTEM_CONFIG), nullable(Duration.class)))
+        .thenReturn(index);
+    RqueueConfig config = mock(RqueueConfig.class);
+    when(config.getQueuesKey()).thenReturn("custom::queues");
+    dao = new NatsRqueueSystemConfigDao(provisioner, serdes, config);
   }
 
   private QueueConfig config(String id, String name) {
@@ -68,6 +79,103 @@ class NatsRqueueSystemConfigDaoTest {
   private static KeyValueEntry entry(byte[] value) {
     return mock(
         KeyValueEntry.class, inv -> "getValue".equals(inv.getMethod().getName()) ? value : null);
+  }
+
+  @Test
+  void getQueueNamesReadsOnlyConfiguredIndexKey() throws IOException, JetStreamApiException {
+    byte[] value = {1};
+    when(index.get(INDEX_KEY)).thenReturn(entry(value));
+    when(serdes.deserialize(value, String[].class)).thenReturn(new String[] {"queue-a", "queue#b"});
+    assertEquals(Arrays.asList("queue-a", "queue#b"), dao.getQueueNames());
+    verifyNoInteractions(kv);
+  }
+
+  @Test
+  void getQueueNamesMissingIndexReturnsEmpty() {
+    assertTrue(dao.getQueueNames().isEmpty());
+  }
+
+  @Test
+  void getQueueNamesIoFailureReturnsEmpty() throws IOException, JetStreamApiException {
+    when(index.get(INDEX_KEY)).thenThrow(new IOException("kv down"));
+    assertTrue(dao.getQueueNames().isEmpty());
+  }
+
+  @Test
+  void registerQueueNamesCreatesIndex() throws IOException, JetStreamApiException {
+    byte[] value = {1};
+    when(serdes.serialize(new String[] {"queue-a", "queue#b"})).thenReturn(value);
+    dao.registerQueueNames(Arrays.asList("queue-a", "queue#b", "queue-a"));
+    verify(index).create(INDEX_KEY, value);
+    verifyNoInteractions(kv);
+  }
+
+  private KeyValueEntry indexEntry(byte[] value, long revision) {
+    KeyValueEntry entry = entry(value);
+    when(entry.getRevision()).thenReturn(revision);
+    return entry;
+  }
+
+  @Test
+  void registerQueueNamesMergesAndRetriesRevisionConflict()
+      throws IOException, JetStreamApiException {
+    byte[] old = {1}, newer = {2}, firstMerge = {3}, secondMerge = {4};
+    KeyValueEntry oldEntry = indexEntry(old, 10);
+    KeyValueEntry newEntry = indexEntry(newer, 11);
+    when(index.get(INDEX_KEY)).thenReturn(oldEntry, newEntry);
+    when(serdes.deserialize(old, String[].class)).thenReturn(new String[] {"queue-a"});
+    when(serdes.deserialize(newer, String[].class)).thenReturn(new String[] {"queue-a", "queue-c"});
+    when(serdes.serialize(new String[] {"queue-a", "queue-b"})).thenReturn(firstMerge);
+    when(serdes.serialize(new String[] {"queue-a", "queue-c", "queue-b"})).thenReturn(secondMerge);
+    JetStreamApiException conflict = mock(JetStreamApiException.class);
+    when(conflict.getApiErrorCode()).thenReturn(10071);
+    when(index.update(INDEX_KEY, firstMerge, 10)).thenThrow(conflict);
+
+    dao.registerQueueNames(Collections.singletonList("queue-b"));
+
+    verify(index).update(INDEX_KEY, secondMerge, 11);
+  }
+
+  @Test
+  void registerQueueNamesRetriesConcurrentCreation() throws IOException, JetStreamApiException {
+    byte[] other = {1}, merged = {2}, initial = {3};
+    KeyValueEntry otherEntry = indexEntry(other, 2);
+    when(index.get(INDEX_KEY)).thenReturn(null, otherEntry);
+    when(serdes.deserialize(other, String[].class)).thenReturn(new String[] {"queue-a"});
+    when(serdes.serialize(new String[] {"queue-b"})).thenReturn(initial);
+    when(serdes.serialize(new String[] {"queue-a", "queue-b"})).thenReturn(merged);
+    JetStreamApiException conflict = mock(JetStreamApiException.class);
+    when(conflict.getApiErrorCode()).thenReturn(10071);
+    when(index.create(INDEX_KEY, initial)).thenThrow(conflict);
+
+    dao.registerQueueNames(Collections.singletonList("queue-b"));
+
+    verify(index).update(INDEX_KEY, merged, 2);
+  }
+
+  @Test
+  void registerQueueNamesAlreadyPresentDoesNotWrite() throws IOException, JetStreamApiException {
+    byte[] value = {1};
+    when(index.get(INDEX_KEY)).thenReturn(entry(value));
+    when(serdes.deserialize(value, String[].class)).thenReturn(new String[] {"queue-a"});
+    dao.registerQueueNames(Collections.singletonList("queue-a"));
+    verify(index, never()).create(anyString(), any(byte[].class));
+    verify(index, never())
+        .update(anyString(), any(byte[].class), org.mockito.ArgumentMatchers.anyLong());
+  }
+
+  @Test
+  void registerQueueNamesDoesNotHideIoFailure() throws IOException, JetStreamApiException {
+    when(index.get(INDEX_KEY)).thenThrow(new IOException("kv down"));
+    assertThrows(
+        IllegalStateException.class,
+        () -> dao.registerQueueNames(Collections.singletonList("queue-a")));
+  }
+
+  @Test
+  void registerQueueNamesEmptyDoesNotAccessStorage() {
+    dao.registerQueueNames(Collections.emptyList());
+    verifyNoInteractions(index, kv);
   }
 
   // ---- getConfigByName (cached) ------------------------------------

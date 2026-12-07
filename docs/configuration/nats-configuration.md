@@ -134,6 +134,7 @@ State that the Redis backend stores in keys, hashes, and sorted sets is stored i
 
 | Bucket | What it holds |
 |---|---|
+| `rqueue-system-config` | Shared queue-name index using the configured prefix and queues suffix; no TTL. |
 | `rqueue-queue-config` | Per-queue configuration, DLQ wiring, paused flag |
 | `rqueue-message-metadata` | Per-message delivery status, retry count, soft-delete flag |
 | `rqueue-jobs` | Job execution history keyed by message ID |
@@ -143,6 +144,14 @@ State that the Redis backend stores in keys, hashes, and sorted sets is stored i
 
 KV entries are readable via `nats kv get <bucket> <key>` and are stored as JSON,
 making them straightforward to inspect without any Rqueue tooling.
+
+The dashboard reads queue names from a single key in `rqueue-system-config`, derived from
+`rqueue.key.prefix` and `rqueue.queues.key.suffix` (defaults: `__rq::` and `queues`),
+then sanitized for NATS KV (`__rq__queues` by default).
+Applications merge their listener queue names into this index on startup using atomic revision
+checks, even when queue configurations are unchanged. Dashboard requests do not scan the
+configuration bucket. After upgrading, restart all worker applications to populate the index;
+queues belonging only to applications that have not restarted are not included yet.
 
 ### Scheduled and delayed messages (NATS ≥ 2.12)
 
@@ -456,6 +465,7 @@ Match TTL values to your `rqueue.worker.registry.*` settings:
 
 ```sh
 # Persistent state — no TTL
+nats kv add rqueue-system-config     --replicas=3 --storage=file
 nats kv add rqueue-queue-config      --replicas=3 --storage=file
 nats kv add rqueue-message-metadata  --replicas=3 --storage=file
 

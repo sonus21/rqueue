@@ -19,6 +19,7 @@ package com.github.sonus21.rqueue.utils;
 import com.github.sonus21.rqueue.common.RqueueRedisTemplate;
 import com.github.sonus21.rqueue.converter.RqueueRedisSerializer;
 import java.util.List;
+import lombok.experimental.UtilityClass;
 import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
@@ -31,7 +32,8 @@ import org.springframework.data.redis.serializer.RedisSerializationContext.Redis
 import org.springframework.data.redis.serializer.RedisSerializer;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
-public final class RedisUtils {
+@UtilityClass
+public class RedisUtils {
 
   @SuppressWarnings({"java:S1104", "java:S1444"})
   public static RedisTemplateProvider redisTemplateProvider = new RedisTemplateProvider() {
@@ -76,8 +78,6 @@ public final class RedisUtils {
               redisConnectionFactory, redisSerializationContextProvider.getSerializationContext());
         }
       };
-
-  private RedisUtils() {}
 
   public static <V> RedisTemplate<String, V> getRedisTemplate(
       RedisConnectionFactory redisConnectionFactory) {

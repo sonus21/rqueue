@@ -17,10 +17,10 @@
 package com.github.sonus21.rqueue.utils;
 
 import java.beans.Introspector;
+import lombok.experimental.UtilityClass;
 
-public final class StringUtils {
-
-  StringUtils() {}
+@UtilityClass
+public class StringUtils {
 
   public static boolean isEmpty(String string) {
     if (string == null) {
