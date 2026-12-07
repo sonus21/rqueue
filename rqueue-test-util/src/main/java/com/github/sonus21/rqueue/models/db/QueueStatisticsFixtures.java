@@ -16,6 +16,8 @@
 
 package com.github.sonus21.rqueue.models.db;
 
+import lombok.experimental.UtilityClass;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -27,9 +29,8 @@ import java.time.LocalDate;
  * so it can be consumed by both {@code rqueue-core}'s tests and downstream backend modules
  * ({@code rqueue-redis}, {@code rqueue-nats}) that exercise dashboard/chart code.
  */
-public final class QueueStatisticsFixtures {
-
-  private QueueStatisticsFixtures() {}
+@UtilityClass
+public  class QueueStatisticsFixtures {
 
   public static void validate(QueueStatistics queueStatistics, int count) {
     assertEquals(count, queueStatistics.getJobRunTime().size());

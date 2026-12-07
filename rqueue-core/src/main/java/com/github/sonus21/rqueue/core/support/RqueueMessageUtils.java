@@ -23,17 +23,17 @@ import com.github.sonus21.rqueue.core.RqueueMessageIdGenerator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import lombok.experimental.UtilityClass;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.converter.MessageConversionException;
 import org.springframework.messaging.converter.MessageConverter;
 import org.springframework.messaging.support.GenericMessage;
-
-public final class RqueueMessageUtils {
+@UtilityClass
+public  class RqueueMessageUtils {
 
   private static final String META_DATA_KEY_PREFIX = "__rq::m-mdata::";
 
-  private RqueueMessageUtils() {}
 
   public static String getMessageMetaId(String queueName, String messageId) {
     return META_DATA_KEY_PREFIX + queueName + REDIS_KEY_SEPARATOR + messageId;

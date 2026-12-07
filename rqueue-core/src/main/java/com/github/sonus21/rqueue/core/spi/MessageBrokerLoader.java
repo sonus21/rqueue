@@ -16,12 +16,11 @@
 
 package com.github.sonus21.rqueue.core.spi;
 
+import lombok.experimental.UtilityClass;
 import java.util.Map;
 import java.util.ServiceLoader;
-
-public final class MessageBrokerLoader {
-
-  private MessageBrokerLoader() {}
+@UtilityClass
+public  class MessageBrokerLoader {
 
   public static MessageBroker load(String name, Map<String, String> config) {
     for (MessageBrokerFactory f : ServiceLoader.load(MessageBrokerFactory.class)) {

@@ -25,13 +25,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import lombok.experimental.UtilityClass;
 import org.slf4j.Logger;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
-public final class ThreadUtils {
+@UtilityClass
+public  class ThreadUtils {
 
-  private ThreadUtils() {}
 
   public static ThreadPoolTaskScheduler createTaskScheduler(
       int poolSize, String threadPrefix, int terminationTime) {

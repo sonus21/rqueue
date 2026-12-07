@@ -20,12 +20,13 @@ import com.github.sonus21.rqueue.core.RqueueMessage;
 import com.github.sonus21.rqueue.listener.QueueDetail;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import lombok.experimental.UtilityClass;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 @Slf4j
-public final class QueueThreadPool {
+public  final class QueueThreadPool {
   private final AsyncTaskExecutor taskExecutor;
   private final boolean defaultExecutor;
   private final Semaphore semaphore;

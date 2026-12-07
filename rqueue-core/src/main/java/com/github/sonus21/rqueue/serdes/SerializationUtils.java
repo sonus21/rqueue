@@ -18,11 +18,13 @@ package com.github.sonus21.rqueue.serdes;
 
 import com.github.sonus21.rqueue.utils.StringUtils;
 import lombok.Getter;
+import lombok.experimental.UtilityClass;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
-public final class SerializationUtils {
+@UtilityClass
+public  class SerializationUtils {
 
   public static final byte[] EMPTY_ARRAY = new byte[0];
 
@@ -36,7 +38,6 @@ public final class SerializationUtils {
   @Getter
   public static RqueueTypeFactory typeFactory = new RqJacksonTypeFactory(objectMapper);
 
-  private SerializationUtils() {}
 
   public static boolean isEmpty(byte[] bytes) {
     return bytes == null || bytes.length == 0;

@@ -18,6 +18,7 @@ package com.github.sonus21.rqueue.utils;
 
 import static com.github.sonus21.rqueue.utils.StringUtils.clean;
 
+import lombok.experimental.UtilityClass;
 import org.springframework.beans.factory.config.BeanExpressionContext;
 import org.springframework.beans.factory.config.BeanExpressionResolver;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
@@ -28,9 +29,8 @@ import org.springframework.expression.ExpressionParser;
 import org.springframework.expression.spel.standard.SpelExpressionParser;
 import org.springframework.lang.NonNull;
 
-public final class ValueResolver {
-
-  private ValueResolver() {}
+@UtilityClass
+public  class ValueResolver {
 
   @SuppressWarnings("unchecked")
   public static <T> T parseStringUsingSpel(String val, Class<?> t) {
