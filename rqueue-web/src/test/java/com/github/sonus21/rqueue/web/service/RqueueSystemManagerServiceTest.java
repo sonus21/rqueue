@@ -20,8 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -41,7 +39,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
@@ -129,18 +126,10 @@ class RqueueSystemManagerServiceTest extends TestBase {
   @Test
   void getQueueConfigs() {
     doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
-    doAnswer(invocation -> {
-          String name = invocation.getArgument(0);
-          return "__rq::q-config::" + name;
-        })
-        .when(rqueueConfig)
-        .getQueueConfigKey(anyString());
     doReturn(Arrays.asList(slowQueue, fastQueue)).when(rqueueStringDao).readFromSet("__rq::queues");
     doReturn(Arrays.asList(slowQueueConfig, fastQueueConfig))
         .when(rqueueSystemConfigDao)
-        .findAllQConfig(Arrays.asList(slowQueue, fastQueue).stream()
-            .map(TestUtils::getQueueConfigKey)
-            .collect(Collectors.toList()));
+        .getConfigByNames(Arrays.asList(slowQueue, fastQueue));
     assertEquals(
         Arrays.asList(slowQueueConfig, fastQueueConfig),
         rqueueSystemManagerService.getQueueConfigs());
@@ -149,18 +138,10 @@ class RqueueSystemManagerServiceTest extends TestBase {
   @Test
   void getSortedQueueConfigs() {
     doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
-    doAnswer(invocation -> {
-          String name = invocation.getArgument(0);
-          return "__rq::q-config::" + name;
-        })
-        .when(rqueueConfig)
-        .getQueueConfigKey(anyString());
     doReturn(Arrays.asList(slowQueue, fastQueue)).when(rqueueStringDao).readFromSet("__rq::queues");
     doReturn(Arrays.asList(slowQueueConfig, fastQueueConfig))
         .when(rqueueSystemConfigDao)
-        .findAllQConfig(Arrays.asList(slowQueue, fastQueue).stream()
-            .map(TestUtils::getQueueConfigKey)
-            .collect(Collectors.toList()));
+        .getConfigByNames(Arrays.asList(slowQueue, fastQueue));
     assertEquals(
         Arrays.asList(fastQueueConfig, slowQueueConfig),
         rqueueSystemManagerService.getSortedQueueConfigs());
@@ -168,15 +149,9 @@ class RqueueSystemManagerServiceTest extends TestBase {
 
   @Test
   void getQueueConfig() {
-    doAnswer(invocation -> {
-          String name = invocation.getArgument(0);
-          return "__rq::q-config::" + name;
-        })
-        .when(rqueueConfig)
-        .getQueueConfigKey(anyString());
     doReturn(Collections.singletonList(slowQueueConfig))
         .when(rqueueSystemConfigDao)
-        .findAllQConfig(Collections.singletonList(TestUtils.getQueueConfigKey(slowQueue)));
+        .getConfigByNames(Collections.singletonList(slowQueue));
     assertEquals(slowQueueConfig, rqueueSystemManagerService.getQueueConfig(slowQueue));
   }
 }

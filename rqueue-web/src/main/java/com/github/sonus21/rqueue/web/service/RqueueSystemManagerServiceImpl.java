@@ -168,6 +168,7 @@ public class RqueueSystemManagerServiceImpl implements RqueueSystemManagerServic
     if (rqueueStringDao != null) {
       rqueueStringDao.appendToSet(rqueueConfig.getQueuesKey(), queues);
     }
+    rqueueSystemConfigDao.registerQueueNames(Arrays.asList(queues));
     List<String> ids =
         Arrays.stream(queues).map(rqueueConfig::getQueueConfigKey).collect(Collectors.toList());
     List<QueueConfig> queueConfigs = rqueueSystemConfigDao.findAllQConfig(ids);
@@ -238,14 +239,10 @@ public class RqueueSystemManagerServiceImpl implements RqueueSystemManagerServic
 
   @Override
   public List<QueueConfig> getQueueConfigs(Collection<String> queues) {
-    Collection<String> ids = new ArrayList<>();
-    if (!CollectionUtils.isEmpty(queues)) {
-      ids = queues.stream().map(rqueueConfig::getQueueConfigKey).collect(Collectors.toList());
+    if (CollectionUtils.isEmpty(queues)) {
+      return Collections.emptyList();
     }
-    if (!CollectionUtils.isEmpty(ids)) {
-      return rqueueSystemConfigDao.findAllQConfig(ids);
-    }
-    return Collections.emptyList();
+    return rqueueSystemConfigDao.getConfigByNames(queues);
   }
 
   @Override

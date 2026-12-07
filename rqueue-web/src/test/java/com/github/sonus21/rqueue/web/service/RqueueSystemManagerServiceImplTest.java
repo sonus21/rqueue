@@ -161,6 +161,10 @@ class RqueueSystemManagerServiceImplTest extends TestBase {
             EndpointRegistry.getActiveQueueDetails().stream()
                 .map(QueueDetail::getName)
                 .toArray(String[]::new));
+    verify(rqueueSystemConfigDao)
+        .registerQueueNames(EndpointRegistry.getActiveQueueDetails().stream()
+            .map(QueueDetail::getName)
+            .collect(java.util.stream.Collectors.toList()));
     verify(rqueueSystemConfigDao, never()).saveAllQConfig(anyList());
   }
 

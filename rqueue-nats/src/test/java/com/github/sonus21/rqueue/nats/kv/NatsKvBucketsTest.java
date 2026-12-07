@@ -25,6 +25,7 @@ class NatsKvBucketsTest {
 
   @Test
   void allBucketsContainsAllNamedConstants() {
+    assertTrue(NatsKvBuckets.ALL_BUCKETS.contains(NatsKvBuckets.SYSTEM_CONFIG));
     assertTrue(NatsKvBuckets.ALL_BUCKETS.contains(NatsKvBuckets.QUEUE_CONFIG));
     assertTrue(NatsKvBuckets.ALL_BUCKETS.contains(NatsKvBuckets.JOBS));
     assertTrue(NatsKvBuckets.ALL_BUCKETS.contains(NatsKvBuckets.LOCKS));
@@ -35,8 +36,8 @@ class NatsKvBucketsTest {
   }
 
   @Test
-  void allBucketsHasExactlySevenEntries() {
-    assertEquals(7, NatsKvBuckets.ALL_BUCKETS.size());
+  void allBucketsHasExactlyEightEntries() {
+    assertEquals(8, NatsKvBuckets.ALL_BUCKETS.size());
   }
 
   @Test

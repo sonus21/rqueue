@@ -31,6 +31,9 @@ import java.util.List;
  */
 public final class NatsKvBuckets {
 
+  /** Shared system metadata, including the queue-name index. */
+  public static final String SYSTEM_CONFIG = "rqueue-system-config";
+
   /** Per-queue {@code QueueConfig} records (registered queues, DLQ wiring, flags). */
   public static final String QUEUE_CONFIG = "rqueue-queue-config";
 
@@ -54,7 +57,14 @@ public final class NatsKvBuckets {
 
   /** All buckets the NATS backend will use, in stable order. */
   public static final List<String> ALL_BUCKETS = Collections.unmodifiableList(Arrays.asList(
-      QUEUE_CONFIG, JOBS, LOCKS, MESSAGE_METADATA, WORKERS, WORKER_HEARTBEATS, QUEUE_STATS));
+      SYSTEM_CONFIG,
+      QUEUE_CONFIG,
+      JOBS,
+      LOCKS,
+      MESSAGE_METADATA,
+      WORKERS,
+      WORKER_HEARTBEATS,
+      QUEUE_STATS));
 
   private NatsKvBuckets() {}
 }

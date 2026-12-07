@@ -31,6 +31,9 @@ public interface RqueueSystemConfigDao {
     return Collections.emptyList();
   }
 
+  /** Register queue names for shared discovery, including queues with unchanged configurations. */
+  default void registerQueueNames(Collection<String> names) {}
+
   QueueConfig getConfigByName(String name);
 
   List<QueueConfig> getConfigByNames(Collection<String> names);

@@ -12,20 +12,31 @@ package com.github.sonus21.rqueue.nats.dao;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.github.sonus21.rqueue.config.RqueueConfig;
 import com.github.sonus21.rqueue.models.db.QueueConfig;
 import com.github.sonus21.rqueue.nats.AbstractJetStreamIT;
 import com.github.sonus21.rqueue.nats.RqueueNatsConfig;
 import com.github.sonus21.rqueue.nats.internal.NatsProvisioner;
+import com.github.sonus21.rqueue.nats.kv.NatsKvBuckets;
 import com.github.sonus21.rqueue.serdes.RqJacksonSerDes;
 import com.github.sonus21.rqueue.serdes.SerializationUtils;
 import io.nats.client.JetStreamApiException;
 import io.nats.client.KeyValueManagement;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -42,10 +53,23 @@ class NatsRqueueSystemConfigDaoIT extends AbstractJetStreamIT {
     } catch (JetStreamApiException notFound) {
       // first run
     }
+    try {
+      kvm.delete(NatsKvBuckets.SYSTEM_CONFIG);
+    } catch (JetStreamApiException notFound) {
+      // first run
+    }
     NatsProvisioner provisioner = new NatsProvisioner(
         connection, connection.jetStreamManagement(), RqueueNatsConfig.defaults());
     dao = new NatsRqueueSystemConfigDao(
-        provisioner, new RqJacksonSerDes(SerializationUtils.getObjectMapper()));
+        provisioner,
+        new RqJacksonSerDes(SerializationUtils.getObjectMapper()),
+        config("custom::queues"));
+  }
+
+  private RqueueConfig config(String key) {
+    RqueueConfig config = mock(RqueueConfig.class);
+    when(config.getQueuesKey()).thenReturn(key);
+    return config;
   }
 
   private QueueConfig sample(String id, String name) {
@@ -63,15 +87,60 @@ class NatsRqueueSystemConfigDaoIT extends AbstractJetStreamIT {
     NatsProvisioner dashboardProvisioner = new NatsProvisioner(
         connection, connection.jetStreamManagement(), RqueueNatsConfig.defaults());
     NatsRqueueSystemConfigDao dashboard = new NatsRqueueSystemConfigDao(
-        dashboardProvisioner, new RqJacksonSerDes(SerializationUtils.getObjectMapper()));
+        dashboardProvisioner,
+        new RqJacksonSerDes(SerializationUtils.getObjectMapper()),
+        config("custom::queues"));
     assertEquals(Collections.emptyList(), dashboard.getQueueNames());
 
     dao.saveQConfig(sample("app-a", "queue-a"));
+    dao.registerQueueNames(Collections.singletonList("queue-a"));
     assertEquals(Collections.singletonList("queue-a"), dashboard.getQueueNames());
     dao.saveQConfig(sample("app-b", "queue#b"));
+    dao.registerQueueNames(Collections.singletonList("queue#b"));
     assertEquals(
         new HashSet<>(Arrays.asList("queue-a", "queue#b")),
         new HashSet<>(dashboard.getQueueNames()));
+  }
+
+  @Test
+  void concurrentRegistrationsPreserveEveryQueueAndRespectPrefix() throws Exception {
+    NatsProvisioner provisioner = new NatsProvisioner(
+        connection, connection.jetStreamManagement(), RqueueNatsConfig.defaults());
+    NatsRqueueSystemConfigDao otherWorker = new NatsRqueueSystemConfigDao(
+        provisioner,
+        new RqJacksonSerDes(SerializationUtils.getObjectMapper()),
+        config("custom::queues"));
+    ExecutorService executor = Executors.newFixedThreadPool(8);
+    CountDownLatch start = new CountDownLatch(1);
+    List<Future<?>> writes = new ArrayList<>();
+    Set<String> expected = new HashSet<>();
+    try {
+      for (int i = 0; i < 24; i++) {
+        String name = "queue-" + i;
+        expected.add(name);
+        NatsRqueueSystemConfigDao worker = i % 2 == 0 ? dao : otherWorker;
+        writes.add(executor.submit(() -> {
+          start.await();
+          worker.registerQueueNames(Collections.singletonList(name));
+          return null;
+        }));
+      }
+      start.countDown();
+      for (Future<?> write : writes) {
+        write.get(15, TimeUnit.SECONDS);
+      }
+      assertEquals(expected, new HashSet<>(dao.getQueueNames()));
+      NatsRqueueSystemConfigDao separateNamespace = new NatsRqueueSystemConfigDao(
+          provisioner,
+          new RqJacksonSerDes(SerializationUtils.getObjectMapper()),
+          config("other::queues"));
+      assertEquals(Collections.emptyList(), separateNamespace.getQueueNames());
+      separateNamespace.registerQueueNames(Collections.singletonList("isolated-queue"));
+      assertEquals(Collections.singletonList("isolated-queue"), separateNamespace.getQueueNames());
+      assertEquals(expected, new HashSet<>(dao.getQueueNames()));
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   @Test

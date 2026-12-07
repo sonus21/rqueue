@@ -11,6 +11,7 @@
 package com.github.sonus21.rqueue.nats.dao;
 
 import com.github.sonus21.rqueue.config.NatsBackendCondition;
+import com.github.sonus21.rqueue.config.RqueueConfig;
 import com.github.sonus21.rqueue.dao.RqueueSystemConfigDao;
 import com.github.sonus21.rqueue.models.db.QueueConfig;
 import com.github.sonus21.rqueue.nats.internal.NatsProvisioner;
@@ -21,9 +22,12 @@ import io.nats.client.KeyValue;
 import io.nats.client.api.KeyValueEntry;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -49,12 +53,16 @@ public class NatsRqueueSystemConfigDao implements RqueueSystemConfigDao {
   private static final Logger log = Logger.getLogger(NatsRqueueSystemConfigDao.class.getName());
   private static final String BUCKET_NAME = NatsKvBuckets.QUEUE_CONFIG;
 
+  private final String queuesKey;
   private final NatsProvisioner provisioner;
   private final com.github.sonus21.rqueue.serdes.RqueueSerDes serdes;
   private final ConcurrentHashMap<String, QueueConfig> cache = new ConcurrentHashMap<>();
 
   public NatsRqueueSystemConfigDao(
-      NatsProvisioner provisioner, com.github.sonus21.rqueue.serdes.RqueueSerDes serdes) {
+      NatsProvisioner provisioner,
+      com.github.sonus21.rqueue.serdes.RqueueSerDes serdes,
+      RqueueConfig config) {
+    this.queuesKey = NatsKvKeys.sanitize(config.getQueuesKey());
     this.provisioner = provisioner;
     this.serdes = serdes;
   }
@@ -63,24 +71,58 @@ public class NatsRqueueSystemConfigDao implements RqueueSystemConfigDao {
     return provisioner.ensureKv(BUCKET_NAME, null);
   }
 
+  private KeyValue systemKv() throws IOException, JetStreamApiException {
+    return provisioner.ensureKv(NatsKvBuckets.SYSTEM_CONFIG, null);
+  }
+
+  private List<String> queueNames(KeyValueEntry entry) throws IOException {
+    if (entry == null || entry.getValue() == null) {
+      return Collections.emptyList();
+    }
+    return Arrays.asList(serdes.deserialize(entry.getValue(), String[].class));
+  }
+
   @Override
   public List<String> getQueueNames() {
     try {
-      List<String> names = new ArrayList<>();
-      for (String key : kv().keys()) {
-        QueueConfig config = loadByKey(key);
-        if (config != null) {
-          // KV keys are sanitized; the persisted config retains the original queue name.
-          names.add(config.getName());
+      return queueNames(systemKv().get(queuesKey));
+    } catch (IOException | JetStreamApiException e) {
+      log.log(Level.WARNING, "getQueueNames failed", e);
+      return Collections.emptyList();
+    }
+  }
+
+  @Override
+  public void registerQueueNames(Collection<String> names) {
+    if (names.isEmpty()) {
+      return;
+    }
+    try {
+      KeyValue index = systemKv();
+      for (int attempt = 0; attempt < 100; attempt++) {
+        KeyValueEntry entry = index.get(queuesKey);
+        Set<String> merged = new LinkedHashSet<>(queueNames(entry));
+        if (!merged.addAll(names)) {
+          return;
+        }
+        byte[] value = serdes.serialize(merged.toArray(new String[0]));
+        try {
+          if (entry == null) {
+            index.create(queuesKey, value);
+          } else {
+            index.update(queuesKey, value, entry.getRevision());
+          }
+          return;
+        } catch (JetStreamApiException conflict) {
+          // Another application registered queues first. Re-read and merge its additions.
+          if (conflict.getApiErrorCode() != 10071) {
+            throw conflict;
+          }
         }
       }
-      return names;
-    } catch (IOException | JetStreamApiException | InterruptedException e) {
-      log.log(Level.WARNING, "getQueueNames failed", e);
-      if (e instanceof InterruptedException) {
-        Thread.currentThread().interrupt();
-      }
-      return Collections.emptyList();
+      throw new IllegalStateException("Queue index registration exceeded the retry limit");
+    } catch (IOException | JetStreamApiException e) {
+      throw new IllegalStateException("Failed to register shared queue names", e);
     }
   }
 
