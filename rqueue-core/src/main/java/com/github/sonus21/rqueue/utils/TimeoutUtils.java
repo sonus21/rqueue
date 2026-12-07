@@ -17,8 +17,8 @@
 package com.github.sonus21.rqueue.utils;
 
 import com.github.sonus21.rqueue.exception.TimedOutException;
-import lombok.experimental.UtilityClass;
 import java.util.function.BooleanSupplier;
+import lombok.experimental.UtilityClass;
 
 /**
  * waitFor method wait for some event to occur. It accepts a callback as well that can be invoked on
@@ -30,11 +30,10 @@ import java.util.function.BooleanSupplier;
  * exception.
  */
 @UtilityClass
-public  class TimeoutUtils {
+public class TimeoutUtils {
 
   public static final long EXECUTION_TIME = 10_000L;
   public static final long SLEEP_TIME = 100L;
-
 
   public static void waitFor(
       BooleanSupplier callback, long waitTimeInMilliSeconds, String description)

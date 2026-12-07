@@ -24,7 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 @UtilityClass
-public  class SerializationUtils {
+public class SerializationUtils {
 
   public static final byte[] EMPTY_ARRAY = new byte[0];
 
@@ -37,7 +37,6 @@ public  class SerializationUtils {
 
   @Getter
   public static RqueueTypeFactory typeFactory = new RqJacksonTypeFactory(objectMapper);
-
 
   public static boolean isEmpty(byte[] bytes) {
     return bytes == null || bytes.length == 0;

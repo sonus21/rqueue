@@ -30,7 +30,7 @@ import org.springframework.expression.spel.standard.SpelExpressionParser;
 import org.springframework.lang.NonNull;
 
 @UtilityClass
-public  class ValueResolver {
+public class ValueResolver {
 
   @SuppressWarnings("unchecked")
   public static <T> T parseStringUsingSpel(String val, Class<?> t) {

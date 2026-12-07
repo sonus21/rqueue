@@ -16,11 +16,11 @@
 
 package com.github.sonus21.rqueue.utils;
 
-import lombok.experimental.UtilityClass;
 import java.beans.Introspector;
+import lombok.experimental.UtilityClass;
 
 @UtilityClass
-public  class StringUtils {
+public class StringUtils {
 
   public static boolean isEmpty(String string) {
     if (string == null) {

@@ -29,7 +29,7 @@ import org.springframework.messaging.MessageHeaders;
  *
  */
 @UtilityClass
-public  class RqueueMessageHeaders {
+public class RqueueMessageHeaders {
 
   /**
    * This field is mapped to queue name, in the case of the Priority based queueing destination is
@@ -67,7 +67,6 @@ public  class RqueueMessageHeaders {
 
   private static final MessageHeaders emptyMessageHeaders =
       new MessageHeaders(Collections.emptyMap());
-
 
   public static MessageHeaders emptyMessageHeaders() {
     return emptyMessageHeaders;

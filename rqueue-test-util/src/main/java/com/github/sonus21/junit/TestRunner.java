@@ -23,7 +23,6 @@ import lombok.extern.slf4j.Slf4j;
 @UtilityClass
 public final class TestRunner {
 
-
   public static void run(Test test, Test failureCallback) throws Exception {
     run(test, null, failureCallback, 0);
   }

@@ -29,11 +29,11 @@ import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.converter.MessageConversionException;
 import org.springframework.messaging.converter.MessageConverter;
 import org.springframework.messaging.support.GenericMessage;
+
 @UtilityClass
-public  class RqueueMessageUtils {
+public class RqueueMessageUtils {
 
   private static final String META_DATA_KEY_PREFIX = "__rq::m-mdata::";
-
 
   public static String getMessageMetaId(String queueName, String messageId) {
     return META_DATA_KEY_PREFIX + queueName + REDIS_KEY_SEPARATOR + messageId;

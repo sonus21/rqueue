@@ -31,8 +31,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 @UtilityClass
-public  class ThreadUtils {
-
+public class ThreadUtils {
 
   public static ThreadPoolTaskScheduler createTaskScheduler(
       int poolSize, String threadPrefix, int terminationTime) {

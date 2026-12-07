@@ -16,13 +16,12 @@
 
 package com.github.sonus21.rqueue.models.db;
 
-import lombok.experimental.UtilityClass;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDate;
+import lombok.experimental.UtilityClass;
 
 /**
  * Shared fixture helpers for {@link QueueStatistics}. Lives in {@code rqueue-test-util/src/main}
@@ -30,7 +29,7 @@ import java.time.LocalDate;
  * ({@code rqueue-redis}, {@code rqueue-nats}) that exercise dashboard/chart code.
  */
 @UtilityClass
-public  class QueueStatisticsFixtures {
+public class QueueStatisticsFixtures {
 
   public static void validate(QueueStatistics queueStatistics, int count) {
     assertEquals(count, queueStatistics.getJobRunTime().size());

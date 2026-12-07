@@ -16,10 +16,10 @@
 
 package com.github.sonus21.rqueue.nats.kv;
 
-import lombok.experimental.UtilityClass;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import lombok.experimental.UtilityClass;
 
 /**
  * Single source of truth for the JetStream KV bucket names the NATS backend depends on. Each store
@@ -84,5 +84,4 @@ public class NatsKvBuckets {
       WORKERS,
       WORKER_HEARTBEATS,
       QUEUE_STATS));
-
 }

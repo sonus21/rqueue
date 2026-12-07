@@ -30,7 +30,7 @@ import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 @UtilityClass
-public  class HttpUtils {
+public class HttpUtils {
   private static HttpClient buildClient(RqueueConfig rqueueConfig) {
     HttpClient.Builder builder =
         HttpClient.newBuilder().connectTimeout(Duration.ofMillis(2 * Constants.ONE_MILLI_INT));

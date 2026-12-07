@@ -20,7 +20,6 @@ import com.github.sonus21.rqueue.exception.OverrideException;
 import com.github.sonus21.rqueue.exception.QueueDoesNotExist;
 import com.github.sonus21.rqueue.listener.QueueDetail;
 import com.github.sonus21.rqueue.utils.PriorityUtils;
-import lombok.experimental.UtilityClass;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -28,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import lombok.experimental.UtilityClass;
 
 /**
  * Stores all registered queue details
@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
  * com.github.sonus21.rqueue.annotation.RqueueListener}.
  */
 @UtilityClass
-public  class EndpointRegistry {
+public class EndpointRegistry {
 
   private static final Object lock = new Object();
   // composite key: "queueName" for single-consumer, "queueName##consumerName" for multi-consumer
@@ -48,7 +48,6 @@ public  class EndpointRegistry {
     String cn = qd.getConsumerName();
     return (cn != null && !cn.isEmpty()) ? qd.getName() + "##" + cn : qd.getName();
   }
-
 
   /**
    * Get QueueDetail for the given queue. If queue is having priority than it should be called with

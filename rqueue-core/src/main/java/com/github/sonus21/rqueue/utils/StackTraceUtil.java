@@ -24,7 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 @UtilityClass
-public  class StackTraceUtil {
+public class StackTraceUtil {
 
   public void printStackTrace(int frameCount) {
     Thread thread = Thread.currentThread();

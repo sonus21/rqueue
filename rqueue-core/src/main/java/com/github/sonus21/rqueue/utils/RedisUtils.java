@@ -31,8 +31,9 @@ import org.springframework.data.redis.serializer.RedisSerializationContext;
 import org.springframework.data.redis.serializer.RedisSerializationContext.RedisSerializationContextBuilder;
 import org.springframework.data.redis.serializer.RedisSerializer;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
+
 @UtilityClass
-public  class RedisUtils {
+public class RedisUtils {
 
   @SuppressWarnings({"java:S1104", "java:S1444"})
   public static RedisTemplateProvider redisTemplateProvider = new RedisTemplateProvider() {
@@ -77,7 +78,6 @@ public  class RedisUtils {
               redisConnectionFactory, redisSerializationContextProvider.getSerializationContext());
         }
       };
-
 
   public static <V> RedisTemplate<String, V> getRedisTemplate(
       RedisConnectionFactory redisConnectionFactory) {
