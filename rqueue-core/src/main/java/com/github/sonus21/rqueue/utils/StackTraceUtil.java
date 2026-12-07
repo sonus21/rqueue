@@ -16,13 +16,10 @@
 
 package com.github.sonus21.rqueue.utils;
 
-import lombok.AccessLevel;
-import lombok.NoArgsConstructor;
 import lombok.experimental.UtilityClass;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-@NoArgsConstructor(access = AccessLevel.PRIVATE)
 @UtilityClass
 public class StackTraceUtil {
 
