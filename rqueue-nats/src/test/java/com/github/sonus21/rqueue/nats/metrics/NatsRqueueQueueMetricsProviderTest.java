@@ -23,6 +23,7 @@ import com.github.sonus21.rqueue.nats.RqueueNatsConfig;
 import com.github.sonus21.rqueue.nats.RqueueNatsException;
 import io.nats.client.JetStreamApiException;
 import io.nats.client.JetStreamManagement;
+import io.nats.client.api.ConsumerInfo;
 import io.nats.client.api.StreamInfo;
 import io.nats.client.api.StreamState;
 import java.io.IOException;
@@ -58,7 +59,12 @@ class NatsRqueueQueueMetricsProviderTest {
   }
 
   private static QueueDetail queue(String name) {
+    return queue(name, 0);
+  }
+
+  private static QueueDetail queue(String name, int count) {
     return QueueDetail.builder()
+        .partitionCount(count)
         .name(name)
         .queueName(name)
         .processingQueueName(name + "-pq")
@@ -72,6 +78,20 @@ class NatsRqueueQueueMetricsProviderTest {
         .active(true)
         .type(QueueType.QUEUE)
         .build();
+  }
+
+  @Test
+  void logicalSubscriberSumsPendingAndInFlightAcrossPartitions() throws Exception {
+    EndpointRegistry.delete();
+    EndpointRegistry.register(queue(QUEUE, 2));
+    for (int i = 0; i < 2; i++) {
+      ConsumerInfo info = mock(ConsumerInfo.class);
+      when(info.getNumPending()).thenReturn(2L + i);
+      when(info.getNumAckPending()).thenReturn(1L);
+      when(jsm.getConsumerInfo("rqueue-js-orders", "live-partition-" + i)).thenReturn(info);
+    }
+    assertEquals(5, provider.getPendingMessageCountByConsumer(QUEUE, "live"));
+    assertEquals(2, provider.getProcessingMessageCountByConsumer(QUEUE, "live"));
   }
 
   // ---- getPendingMessageCount ---------------------------------------------

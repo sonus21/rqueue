@@ -49,6 +49,16 @@ public interface RqueueEndpointManager {
    */
   void registerQueue(String name, QueueType type, String... priorities);
 
+  /** Register a producer-only queue with the same partition count as its listener. */
+  default void registerQueue(String name, int partitionCount) {
+    registerQueue(name, QueueType.QUEUE, partitionCount);
+  }
+
+  /** Register a partitioned producer-only queue or replayable stream. */
+  default void registerQueue(String name, QueueType type, int partitionCount) {
+    throw new UnsupportedOperationException("Partitioned queue registration is not supported");
+  }
+
   /**
    * Check if a queue is registered.
    *

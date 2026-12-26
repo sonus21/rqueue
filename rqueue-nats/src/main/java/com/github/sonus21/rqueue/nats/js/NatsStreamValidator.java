@@ -17,9 +17,11 @@ package com.github.sonus21.rqueue.nats.js;
 
 import com.github.sonus21.rqueue.config.RqueueConfig;
 import com.github.sonus21.rqueue.core.EndpointRegistry;
+import com.github.sonus21.rqueue.enums.QueueType;
 import com.github.sonus21.rqueue.listener.QueueDetail;
 import com.github.sonus21.rqueue.nats.RqueueNatsConfig;
 import com.github.sonus21.rqueue.nats.RqueueNatsException;
+import com.github.sonus21.rqueue.nats.internal.NatsPartitions;
 import com.github.sonus21.rqueue.nats.internal.NatsProvisioner;
 import com.github.sonus21.rqueue.utils.Constants;
 import com.github.sonus21.rqueue.utils.PriorityUtils;
@@ -119,10 +121,24 @@ public class NatsStreamValidator implements SmartInitializingSingleton {
     int total = 0;
     for (QueueDetail q : queues) {
       String mainStream = config.getStreamPrefix() + q.getName();
-      String mainSubject = config.getSubjectPrefix() + q.getName();
-      total += tryEnsure(failures, mainStream, mainSubject, q);
-      if (!producerOnly) {
-        tryEnsureConsumer(failures, mainStream, q.resolvedConsumerName(), mainSubject, q, cd);
+      NatsPartitions partitions = NatsPartitions.of(config, q);
+      if (q.getPriority() != null && partitions.enabled()) {
+        q.getPriority().keySet().stream()
+            .filter(key -> !Constants.DEFAULT_PRIORITY_KEY.equals(key))
+            .forEach(partitions::checkPriority);
+      }
+      int before = failures.size();
+      total += tryEnsure(failures, mainStream, partitions, q.getType(), q.getName());
+      if (!producerOnly && failures.size() == before) {
+        for (int i = 0; i < partitions.consumerCount(); i++) {
+          tryEnsureConsumer(
+              failures,
+              mainStream,
+              partitions.durable(q.resolvedConsumerName(), i),
+              partitions.subject(i),
+              q,
+              partitions.enabled() ? 1 : cd.getMaxAckPending());
+        }
       }
 
       if (q.getPriority() != null) {
@@ -134,7 +150,8 @@ public class NatsStreamValidator implements SmartInitializingSingleton {
               config.getStreamPrefix() + q.getName() + PriorityUtils.getSuffix(priority);
           String pSubject =
               config.getSubjectPrefix() + q.getName() + PriorityUtils.getSuffix(priority);
-          total += tryEnsure(failures, pStream, pSubject, q);
+          total += tryEnsure(
+              failures, pStream, new NatsPartitions(pSubject, 0), q.getType(), q.getName());
           // Consumer is NOT created here: each priority sub-queue has its own QueueDetail
           // in the registry and is processed as its own mainStream entry above, so exactly
           // one consumer is created per stream. Adding a second one here would fail on
@@ -148,8 +165,12 @@ public class NatsStreamValidator implements SmartInitializingSingleton {
         // NATS-native "job-queue-dlq" stream is unrelated and must not be created here —
         // Rqueue routes the message explicitly, not via advisory bridging.
         String dlqQueueStream = config.getStreamPrefix() + q.getDeadLetterQueueName();
-        String dlqQueueSubject = config.getSubjectPrefix() + q.getDeadLetterQueueName();
-        total += tryEnsure(failures, dlqQueueStream, dlqQueueSubject, q);
+        total += tryEnsure(
+            failures,
+            dlqQueueStream,
+            NatsPartitions.destination(config, q.getDeadLetterQueueName()),
+            QueueType.QUEUE,
+            q.getName());
         // No consumer needed for the DLQ stream here — the DLQ queue registers its own listener.
       }
     }
@@ -184,24 +205,28 @@ public class NatsStreamValidator implements SmartInitializingSingleton {
       String consumerName,
       String filterSubject,
       QueueDetail q,
-      RqueueNatsConfig.ConsumerDefaults cd) {
+      long maxAckPending) {
     Duration ackWait = JetStreamMessageBroker.resolveAckWait(q, config);
     long maxDeliver = JetStreamMessageBroker.resolveMaxDeliver(q, config);
     try {
       provisioner.ensureConsumer(
-          streamName, consumerName, filterSubject, ackWait, maxDeliver, cd.getMaxAckPending());
+          streamName, consumerName, filterSubject, ackWait, maxDeliver, maxAckPending);
     } catch (RqueueNatsException e) {
       failures.add("consumer " + consumerName + " on " + streamName + ": " + rootCause(e));
     }
   }
 
-  private int tryEnsure(List<String> failures, String streamName, String subject, QueueDetail q) {
+  private int tryEnsure(
+      List<String> failures,
+      String streamName,
+      NatsPartitions partitions,
+      QueueType type,
+      String queueName) {
     try {
-      provisioner.ensureStream(
-          streamName, List.of(subject), q.getType(), "rqueue queue: " + q.getName());
+      partitions.ensureStream(provisioner, streamName, type, "rqueue queue: " + queueName, false);
       return 1;
     } catch (RqueueNatsException e) {
-      failures.add(streamName + " (subject " + subject + "): " + rootCause(e));
+      failures.add(streamName + " (subject " + partitions.base() + "): " + rootCause(e));
       return 1;
     }
   }

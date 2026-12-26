@@ -80,6 +80,9 @@ public class QueueDetail extends SerializableBase {
   private final Concurrency concurrency;
   private final boolean systemGenerated;
   private final int batchSize;
+  /** Zero for ordinary queues, positive for queues with ordered partitions. */
+  private final int partitionCount;
+
   private Map<String, Integer> priority;
   private String priorityGroup;
   private Set<Class<? extends Throwable>> doNotRetry;

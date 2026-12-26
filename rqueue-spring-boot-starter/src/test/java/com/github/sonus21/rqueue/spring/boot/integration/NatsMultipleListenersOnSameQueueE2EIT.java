@@ -19,31 +19,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.sonus21.rqueue.annotation.RqueueListener;
 import com.github.sonus21.rqueue.core.RqueueMessageEnqueuer;
+import com.github.sonus21.rqueue.enums.QueueType;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration;
 import org.springframework.boot.data.redis.autoconfigure.DataRedisReactiveAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.stereotype.Component;
 
-/**
- * Two {@code @RqueueListener} methods on the same queue should each receive every message
- * published to it (independent durable consumers, fan-out semantics). Currently disabled because
- * the default JetStream stream retention is {@code WorkQueue}, which permits only one
- * filter-overlapping consumer at a time and deletes a message after the first ack — so true
- * fan-out is not possible with the v1 broker defaults. To enable this test, the broker would
- * need to switch to {@code Limits} or {@code Interest} retention for queues with multiple
- * listeners.
- */
+/** Independent consumers on a retained stream each see every event in partition order. */
 @SpringBootTest(
     classes = NatsMultipleListenersOnSameQueueE2EIT.TestApp.class,
     properties = {
@@ -52,8 +46,6 @@ import org.springframework.stereotype.Component;
       "rqueue.nats.naming.subject-prefix=" + NatsMultipleListenersOnSameQueueE2EIT.SUBJECT_PREFIX
     })
 @Tag("nats")
-@Disabled("Default JetStream retention=WorkQueue prevents true fan-out across multiple consumers; "
-    + "enable once retention is configurable per queue or defaulted to Limits/Interest.")
 class NatsMultipleListenersOnSameQueueE2EIT extends AbstractNatsBootIT {
 
   static final String STREAM_PREFIX = "rqueue-js-multiListenerE2E-";
@@ -76,24 +68,35 @@ class NatsMultipleListenersOnSameQueueE2EIT extends AbstractNatsBootIT {
   @Test
   void bothListenersReceiveAllMessages() throws Exception {
     for (int i = 0; i < 5; i++) {
-      enqueuer.enqueue("multi", "fan-" + i);
+      enqueuer.enqueueWithKey("multi", "tenant-a", "a-" + i);
+      enqueuer.enqueueWithKey("multi", "tenant-b", "b-" + i);
     }
     assertThat(one.latch.await(20, TimeUnit.SECONDS)).isTrue();
     assertThat(two.latch.await(20, TimeUnit.SECONDS)).isTrue();
-    assertThat(one.received).hasSize(5);
-    assertThat(two.received).hasSize(5);
+    for (List<String> messages : List.of(one.received, two.received)) {
+      assertThat(messages)
+          .hasSize(10)
+          .containsSubsequence("a-0", "a-1", "a-2", "a-3", "a-4")
+          .containsSubsequence("b-0", "b-1", "b-2", "b-3", "b-4");
+    }
   }
 
-  @SpringBootApplication(
+  @SpringBootConfiguration
+  @EnableAutoConfiguration(
       exclude = {DataRedisAutoConfiguration.class, DataRedisReactiveAutoConfiguration.class})
+  @Import({ListenerOne.class, ListenerTwo.class})
   static class TestApp {}
 
   @Component
   static class ListenerOne {
-    final CountDownLatch latch = new CountDownLatch(5);
+    final CountDownLatch latch = new CountDownLatch(10);
     final List<String> received = Collections.synchronizedList(new ArrayList<>());
 
-    @RqueueListener(value = "multi")
+    @RqueueListener(
+        value = "multi",
+        mode = QueueType.STREAM,
+        consumerName = "live",
+        partitionCount = "4")
     void onMessage(String payload) {
       received.add(payload);
       latch.countDown();
@@ -102,10 +105,14 @@ class NatsMultipleListenersOnSameQueueE2EIT extends AbstractNatsBootIT {
 
   @Component
   static class ListenerTwo {
-    final CountDownLatch latch = new CountDownLatch(5);
+    final CountDownLatch latch = new CountDownLatch(10);
     final List<String> received = Collections.synchronizedList(new ArrayList<>());
 
-    @RqueueListener(value = "multi")
+    @RqueueListener(
+        value = "multi",
+        mode = QueueType.STREAM,
+        consumerName = "rebuild",
+        partitionCount = "4")
     void onMessage(String payload) {
       received.add(payload);
       latch.countDown();

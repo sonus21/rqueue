@@ -52,9 +52,9 @@ public class NatsProvisioner {
   private final ConcurrentHashMap<String, KeyValue> kvCache = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, Object> kvLocks = new ConcurrentHashMap<>();
 
-  // stream name → schedulingEnabled (true if the stream was created/updated with
-  // allowMessageSchedules)
-  private final ConcurrentHashMap<String, Boolean> streamsDone = new ConcurrentHashMap<>();
+  // Remember the layout so cached streams reject conflicting producer registrations too.
+  private final ConcurrentHashMap<String, ProvisionedStream> streamsDone =
+      new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, Object> streamLocks = new ConcurrentHashMap<>();
 
   // "streamName/requestedConsumerName" → actual consumer name (may differ for stale-rebind)
@@ -140,6 +140,16 @@ public class NatsProvisioner {
 
   // ---- Stream provisioning ----------------------------------------------
 
+  private record ProvisionedStream(boolean schedules, int count, QueueType type) {
+    boolean covers(String stream, boolean allowSchedules, int requested, QueueType queueType) {
+      if (requested != count || (count > 0 && type != queueType)) {
+        throw new RqueueNatsException(
+            "Incompatible partition layout or retention for stream '" + stream + "'");
+      }
+      return schedules || !allowSchedules;
+    }
+  }
+
   /**
    * Ensure a JetStream stream exists with the given subjects, using {@link QueueType#QUEUE}
    * (WorkQueue retention) as the default. Callers that have a {@link QueueType} available should
@@ -191,18 +201,41 @@ public class NatsProvisioner {
       QueueType queueType,
       String description,
       boolean allowSchedules) {
+    ensureStream(
+        streamName,
+        subjects,
+        queueType,
+        description,
+        allowSchedules,
+        new NatsPartitions(subjects.isEmpty() ? "" : subjects.get(0), 0));
+  }
+
+  void ensureStream(
+      String streamName,
+      List<String> subjects,
+      QueueType queueType,
+      String description,
+      boolean allowSchedules,
+      NatsPartitions partitions) {
     // Fast-path: already provisioned with at least as many capabilities as requested.
-    Boolean cached = streamsDone.get(streamName);
-    if (cached != null && (cached || !allowSchedules)) {
+    ProvisionedStream cached = streamsDone.get(streamName);
+    if (cached != null
+        && cached.covers(streamName, allowSchedules, partitions.count(), queueType)) {
       return;
     }
     Object lock = streamLocks.computeIfAbsent(streamName, k -> new Object());
     synchronized (lock) {
       cached = streamsDone.get(streamName);
-      if (cached != null && (cached || !allowSchedules)) {
+      if (cached != null
+          && cached.covers(streamName, allowSchedules, partitions.count(), queueType)) {
         return;
       }
       boolean enableSchedules = allowSchedules && schedulingSupported;
+      // Expand only on the provisioning path. The explicit subject list persists the partition
+      // count, so a producer with a mismatched configuration cannot silently repartition work.
+      if (partitions.enabled()) {
+        subjects = partitions.subjects(enableSchedules);
+      }
       try {
         StreamInfo existing = safeGetStreamInfo(streamName);
         RetentionPolicy desired =
@@ -255,6 +288,7 @@ public class NatsProvisioner {
           java.util.Set<String> existingSet = existingSubjects != null
               ? new java.util.HashSet<>(existingSubjects)
               : new java.util.HashSet<>();
+          partitions.validateStream(streamName, existingSet, actual == desired);
           boolean needsSubjectUpdate = subjects.stream().anyMatch(s -> !existingSet.contains(s));
           boolean needsFlagUpdate =
               enableSchedules && !existing.getConfiguration().getAllowMsgSchedules();
@@ -288,7 +322,8 @@ public class NatsProvisioner {
         throw new RqueueNatsException(
             "Failed to ensure stream '" + streamName + "' for subjects " + subjects, e);
       }
-      streamsDone.put(streamName, enableSchedules);
+      streamsDone.put(
+          streamName, new ProvisionedStream(enableSchedules, partitions.count(), queueType));
     }
   }
 
@@ -360,6 +395,20 @@ public class NatsProvisioner {
       ConsumerInfo info = safeGetConsumerInfo(streamName, consumerName);
       if (info != null) {
         ConsumerConfiguration cc = info.getConsumerConfiguration();
+        ProvisionedStream stream = streamsDone.get(streamName);
+        if (stream != null
+            && stream.count() > 0
+            && (cc.getMaxAckPending() != 1
+                || cc.getAckPolicy() != AckPolicy.Explicit
+                || filterSubject == null
+                || !filterSubject.equals(cc.getFilterSubject())
+                || cc.getDeliverSubject() != null
+                || !ackWait.equals(cc.getAckWait())
+                || cc.getMaxDeliver() != maxDeliver)) {
+          throw new RqueueNatsException("Incompatible partition consumer " + streamName + "/"
+              + consumerName + ": expected pull, explicit ack, maxAckPending=1, filter="
+              + filterSubject + ", ackWait=" + ackWait + ", maxDeliver=" + maxDeliver);
+        }
         if (cc.getAckWait() != null && !cc.getAckWait().equals(ackWait)) {
           log.log(
               Level.WARNING,

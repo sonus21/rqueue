@@ -47,7 +47,7 @@ import org.springframework.messaging.converter.MessageConverter;
  *
  * @author Sonu Kumar
  */
-public interface RqueueMessageEnqueuer {
+public interface RqueueMessageEnqueuer extends PartitionedRqueueMessageEnqueuer {
 
   /**
    * Enqueue a message on given queue without any delay, consume as soon as possible.

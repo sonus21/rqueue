@@ -86,7 +86,7 @@ configuration, and diagnose issues.
 
 ### Streams and subjects
 
-Every registered queue maps to one **JetStream stream** and one **subject** derived
+By default a queue maps to one **JetStream stream** and one **subject** derived
 from the queue name. With the default `rqueue-js-` stream prefix and `rqueue.js.`
 subject prefix, a queue named `orders` becomes:
 
@@ -106,9 +106,82 @@ Priority sub-queues each get their own stream and subject:
 Streams and subjects are provisioned once at startup by `NatsStreamValidator` — there
 is no per-publish `getStreamInfo` round-trip.
 
+### Ordered processing by partition key
+
+Set `partitionCount` on the listener to process messages sequentially by a key such
+as an account ID or tenant ID. The value accepts a positive integer or a Spring
+placeholder such as `${payments.partitions:4}` for a configurable default of four.
+Leave `partitionCount` unset for ordinary delivery.
+A count of `"1"` serializes all keys. This example starts with four partitions.
+
+```java
+@RqueueListener(value = "payments", partitionCount = "4", concurrency = "4")
+public void process(Payment payment) {
+    ledger.apply(payment);
+}
+```
+
+Inject `PartitionedRqueueMessageEnqueuer` to expose only keyed operations, or use
+the existing `RqueueMessageEnqueuer`. Both expose the same keyed methods.
+Reactive applications can inject `ReactivePartitionedRqueueMessageEnqueuer`
+or `ReactiveRqueueMessageEnqueuer`.
+
+```java
+enqueuer.enqueueWithKey("payments", accountId, payment);
+
+// With an explicit message ID, the account ID still determines the partition.
+enqueuer.enqueueWithKey("payments", accountId, paymentId, payment);
+```
+
+Each message needs a nonblank string key. The listener receives the original payload.
+Ordinary queues reject keyed sends, and partitioned queues reject unkeyed sends.
+Rqueue discards the routing key after hashing it. JetStream stores the signed
+32-bit Murmur2 value as decimal text in the `X-RQ-Partition-Hash` header. Neither
+the key nor the hash is added to the serialized `RqueueMessage`. Retries retain
+the header, and Rqueue copies it to the next periodic delivery and to the DLQ.
+Use `enqueueInWithKey` for delayed messages, `enqueuePeriodicWithKey` for recurring
+messages, and `enqueueWithKeyAndRetry` for a per-message retry count.
+
+If the producer runs separately, register the queue once with the same partition count
+before publishing. A service that already registers the listener can skip this step.
+
+```java
+endpointManager.registerQueue("payments", 4);
+// For a stream, use endpointManager.registerQueue("tenant-events", QueueType.STREAM, 4).
+```
+
+Rqueue uses [Kafka’s default keyed partitioning algorithm](https://github.com/apache/kafka/blob/4.1.0/clients/src/main/java/org/apache/kafka/clients/producer/internals/BuiltInPartitioner.java).
+It encodes the key as UTF-8, computes 32-bit Murmur2 with seed `0x9747b28c`,
+clears the sign bit, and takes the remainder modulo `partitionCount`. With four
+partitions, `tenant-a` maps to partition 3 and `tenant-b` to partition 2.
+
+The example uses one JetStream stream with work subjects
+`rqueue.js.payments.partition.0` through `rqueue.js.payments.partition.3`. Each
+consumer group has one filtered durable per partition with explicit acknowledgments
+and `maxAckPending=1`. Keys that map to the same partition wait for each other.
+Listener concurrency controls how many partitions a worker can process in parallel.
+
+- **Order** follows JetStream acceptance on each work subject. Concurrent producers
+  must coordinate when business order matters. Scheduled messages join the partition when
+  their schedule fires. Priority routing is incompatible with partitioning.
+- **Failures** block that partition during retry backoff. Processing advances after a
+  successful ack, discard, DLQ transfer, or exhaustion of the delivery limit.
+  Delivery is at least once. Make handlers idempotent and finish side effects before
+  returning. Set `visibilityTimeout` above the longest processing time or periodically
+  call `job.updateVisibilityTimeout(...)`. Expiry can cause overlapping attempts.
+- **Replay** uses `@RqueueListener(value = "tenant-events", mode = QueueType.STREAM,
+  partitionCount = "4", consumerName = "rebuild-v2")`. Use stream mode from the
+  start and a new consumer name for each independent replay. A new group sees
+  all retained events in partition order. A tenant key preserves order but does not filter other tenants out of replay.
+  Queue mode removes acknowledged messages.
+- **Migration** requires a new stream for a different partition count or to enable or
+  disable partitioning. Stop producers, drain outstanding work including scheduled
+  deliveries, then cut over together. Rqueue rejects incompatible existing layouts
+  because repartitioning live work could let newer events pass older ones.
+
 ### Pull consumers and the poll loop
 
-Rqueue uses **durable pull consumers**, not push consumers. Each
+Rqueue uses **durable pull consumers**. For unpartitioned queues each
 `(stream, consumerName)` pair has exactly one durable consumer created lazily on the
 first `pop()` call and cached in-process. The poll loop calls `fetchMessages(batchSize,
 fetchWait)` in a tight loop:
@@ -224,10 +297,15 @@ The NATS backend supports the full explore panel:
   `JetStreamManagement.getMessage()`.
 * **Move messages** — `moveMessage()` reads each message from the source stream,
   republishes it to the destination stream (stripping `Nats-Msg-Id` to avoid dedup
-  collisions), then hard-deletes the source sequence.
+  collisions), then hard-deletes the source sequence. Use this operation for DLQ
+  redrive. It routes using the saved hash and the destination’s partition count.
+  If a partitioned destination requires a missing or invalid hash, the source
+  message stays in place.
 * **Re-enqueue** — `enqueueMessage()` looks up the `RqueueMessage` from the metadata
   store and republishes it immediately without a `Nats-Next-Deliver-Time` header so the
-  poller picks it up on its next fetch.
+  poller picks it up on its next fetch. Metadata alone has no partition hash.
+  For a partitioned queue, move the original JetStream message from the DLQ
+  or publish with `enqueueWithKey` using the original key.
 * **Soft-delete** — marks the metadata record as deleted; the stream message persists
   (JetStream streams are append-only), but the dashboard and consumers honor the
   `deleted` flag.
@@ -335,7 +413,7 @@ Consumer properties control the durable pull consumers Rqueue creates for each
 |---|---|---|---|
 | `ack-wait` | `Duration` | `30s` | Time the server waits for an ack before redelivering. Must be longer than your slowest message handler. |
 | `max-deliver` | `long` | `3` | Delivery attempts before a message is forwarded to the DLQ. |
-| `max-ack-pending` | `long` | `1000` | Maximum unacked messages a consumer can hold before the server stops delivering. |
+| `max-ack-pending` | `long` | `1000` | Maximum unacked messages per consumer. Ordered partitions always use 1. |
 | `fetch-wait` | `Duration` | `2s` | How long `pop()` blocks waiting for messages before returning empty. |
 
 {: .warning }
@@ -620,7 +698,7 @@ in your cluster (or leave it at `1` for single-node deployments).
 | `@RqueueHandler(primary)` | Supported | Ignored with boot warning |
 | Dashboard explore / browse | Full support | Full support |
 | Dashboard move messages | Supported | Supported |
-| Dashboard re-enqueue | Supported | Supported |
+| Dashboard re-enqueue | Supported | Ordinary queues only. Use move for partitioned DLQ redrive. |
 | Dashboard purge queue | Supported | Not supported — use `nats stream purge` |
 | Charts and stats graphs | Supported | Queue sizes only |
 | Reactive enqueue | Supported | Supported |

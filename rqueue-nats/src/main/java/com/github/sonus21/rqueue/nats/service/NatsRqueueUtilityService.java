@@ -27,6 +27,8 @@ import com.github.sonus21.rqueue.models.response.DataSelectorResponse;
 import com.github.sonus21.rqueue.models.response.MessageMoveResponse;
 import com.github.sonus21.rqueue.models.response.StringResponse;
 import com.github.sonus21.rqueue.nats.RqueueNatsConfig;
+import com.github.sonus21.rqueue.nats.RqueueNatsException;
+import com.github.sonus21.rqueue.nats.internal.NatsPartitions;
 import com.github.sonus21.rqueue.serdes.RqueueSerDes;
 import com.github.sonus21.rqueue.service.RqueueMessageMetadataService;
 import com.github.sonus21.rqueue.service.RqueueUtilityService;
@@ -94,7 +96,7 @@ public class NatsRqueueUtilityService implements RqueueUtilityService {
   private final JetStream js;
   private final RqueueSerDes serdes;
   private final String streamPrefix;
-  private final String subjectPrefix;
+  private final RqueueNatsConfig config;
 
   @Autowired
   public NatsRqueueUtilityService(
@@ -114,7 +116,7 @@ public class NatsRqueueUtilityService implements RqueueUtilityService {
     this.js = js;
     this.serdes = serdes;
     this.streamPrefix = natsConfig.getStreamPrefix();
-    this.subjectPrefix = natsConfig.getSubjectPrefix();
+    this.config = natsConfig;
   }
 
   private static <T extends BaseResponse> T notSupported(T response, String op) {
@@ -176,10 +178,17 @@ public class NatsRqueueUtilityService implements RqueueUtilityService {
       return r;
     }
     RqueueMessage message = meta.getRqueueMessage();
-    String subject = toSubject(queueName);
     try {
+      Headers headers = NatsPartitions.publishHeaders(message);
+      NatsPartitions target = destination(queueName);
+      if (target.enabled() && headers.getFirst(NatsPartitions.HASH_HEADER) == null) {
+        r.setCode(1);
+        r.setMessage("Metadata has no partition hash. Move the original DLQ message or publish with"
+            + " enqueueWithKey.");
+        return r;
+      }
+      String subject = target.route(headers);
       byte[] payload = serdes.serialize(message);
-      Headers headers = new Headers();
       // fresh dedup key so JetStream doesn't drop this as a duplicate of the original publish
       headers.add("Nats-Msg-Id", id + "-requeue-" + System.currentTimeMillis());
       js.publish(subject, headers, payload);
@@ -213,7 +222,7 @@ public class NatsRqueueUtilityService implements RqueueUtilityService {
     int maxCount = request.getMessageCount(rqueueWebConfig);
     String srcStream = toStream(request.getSrc());
     String dstStream = toStream(request.getDst());
-    String dstSubject = toSubject(request.getDst());
+    NatsPartitions destination = destination(request.getDst());
     try {
       StreamInfo info = jsm.getStreamInfo(srcStream);
       long seq = info.getStreamState().getFirstSequence();
@@ -224,14 +233,16 @@ public class NatsRqueueUtilityService implements RqueueUtilityService {
           MessageInfo mi = jsm.getMessage(srcStream, seq);
           if (mi != null && mi.getData() != null) {
             Headers h = new Headers();
-            if (mi.getHeaders() != null) {
-              mi.getHeaders().forEach((k, v) -> {
+            Headers sourceHeaders = mi.getHeaders();
+            if (sourceHeaders != null) {
+              sourceHeaders.forEach((k, v) -> {
                 if (!"Nats-Msg-Id".equals(k)) { // avoid dedup collision on destination
                   h.add(k, v);
                 }
               });
             }
-            js.publish(dstSubject, h, mi.getData());
+            String subject = destination.route(h);
+            js.publish(subject, h, mi.getData());
             jsm.deleteMessage(srcStream, seq, false);
             moved++;
           }
@@ -247,7 +258,7 @@ public class NatsRqueueUtilityService implements RqueueUtilityService {
       MessageMoveResponse r = new MessageMoveResponse(moved);
       r.setValue(moved > 0);
       return r;
-    } catch (IOException | JetStreamApiException e) {
+    } catch (IOException | JetStreamApiException | RqueueNatsException e) {
       log.warn("moveMessage failed src={} dst={}", srcStream, dstStream, e);
       MessageMoveResponse r = new MessageMoveResponse();
       r.setCode(1);
@@ -260,8 +271,13 @@ public class NatsRqueueUtilityService implements RqueueUtilityService {
     return name.startsWith(streamPrefix) ? name : streamPrefix + name;
   }
 
-  private String toSubject(String name) {
-    return name.startsWith(subjectPrefix) ? name : subjectPrefix + name;
+  private NatsPartitions destination(String name) {
+    String prefix = config.getSubjectPrefix();
+    if (name.startsWith(streamPrefix)) {
+      name = name.substring(streamPrefix.length());
+    }
+    return NatsPartitions.destination(
+        config, name.startsWith(prefix) ? name.substring(prefix.length()) : name);
   }
 
   /**

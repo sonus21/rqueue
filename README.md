@@ -316,6 +316,15 @@ to confirm the stream exists. As long as the JetStream credentials allow `add_st
 `kv_create`, nothing needs to be created ahead of time. For locked-down accounts see the
 "Pre-creating streams" / "Pre-creating buckets" subsections below.
 
+### Ordered processing by key
+
+Set `@RqueueListener(value = "payments", partitionCount = "4", concurrency = "4")`
+and publish with `enqueuer.enqueueWithKey("payments", accountId, payment)`.
+Each partition processes one message at a time across workers in a consumer group.
+Different partitions can run concurrently. Leave `partitionCount` unset for ordinary queues.
+See [ordered processing by partition key](docs/configuration/nats-configuration.md#ordered-processing-by-partition-key)
+for producer-only services, replay, retries, and migration.
+
 ### Streams per queue
 
 Each registered queue produces **one main stream**, **one DLQ stream** (when

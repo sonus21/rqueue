@@ -86,6 +86,12 @@ public class EndpointRegistry {
   public static void register(QueueDetail queueDetail) {
     synchronized (lock) {
       String ck = compositeKey(queueDetail);
+      QueueDetail existing = primaryByName.get(queueDetail.getName());
+      if (existing != null && existing.getPartitionCount() != queueDetail.getPartitionCount()) {
+        throw new IllegalArgumentException(
+            "Conflicting partitionCount for queue " + queueDetail.getName() + ": registered "
+                + existing.getPartitionCount() + ", requested " + queueDetail.getPartitionCount());
+      }
       if (registry.containsKey(ck)) {
         throw new OverrideException(queueDetail.getName());
       }

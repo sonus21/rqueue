@@ -25,8 +25,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.github.sonus21.rqueue.config.RqueueWebConfig;
+import com.github.sonus21.rqueue.core.EndpointRegistry;
 import com.github.sonus21.rqueue.core.RqueueMessage;
 import com.github.sonus21.rqueue.dao.RqueueSystemConfigDao;
+import com.github.sonus21.rqueue.listener.QueueDetail;
 import com.github.sonus21.rqueue.listener.RqueueMessageListenerContainer;
 import com.github.sonus21.rqueue.models.db.MessageMetadata;
 import com.github.sonus21.rqueue.models.db.QueueConfig;
@@ -53,6 +55,7 @@ import io.nats.client.api.StreamState;
 import io.nats.client.impl.Headers;
 import java.io.IOException;
 import java.time.Duration;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -73,6 +76,11 @@ class NatsRqueueUtilityServiceTest {
   private JetStream js;
   private RqueueSerDes serdes;
   private NatsRqueueUtilityService service;
+
+  @AfterEach
+  void clearQueues() {
+    EndpointRegistry.delete();
+  }
 
   @BeforeEach
   void setup() {
@@ -245,6 +253,49 @@ class NatsRqueueUtilityServiceTest {
     ArgumentCaptor<String> subjectCaptor = ArgumentCaptor.forClass(String.class);
     verify(js, times(1)).publish(subjectCaptor.capture(), any(Headers.class), any(byte[].class));
     assertEquals("rqueue.js.q", subjectCaptor.getValue());
+  }
+
+  @Test
+  void metadataAloneCannotRouteAPartitionedMessage() throws Exception {
+    EndpointRegistry.register(
+        QueueDetail.builder().name("orders").partitionCount(2).build());
+    RqueueMessage message = RqueueMessage.builder().id("m1").message("payload").build();
+    when(metadataService.getByMessageId("orders", "m1"))
+        .thenReturn(new MessageMetadata(message, MessageStatus.ENQUEUED));
+    var result = service.enqueueMessage("orders", "m1", "BACK");
+    assertEquals(1, result.getCode());
+    assertTrue(result.getMessage().contains("partition hash"));
+    verify(js, never()).publish(anyString(), any(Headers.class), any(byte[].class));
+  }
+
+  @Test
+  void redriveRequiresAValidHashBeforeDeletingTheSource() throws Exception {
+    EndpointRegistry.register(
+        QueueDetail.builder().name("orders").partitionCount(2).build());
+    byte[] payload = "msg".getBytes();
+    MessageMoveRequest request =
+        new MessageMoveRequest("failed", DataType.LIST, "orders", DataType.LIST);
+    StreamInfo stream = Mockito.mock(StreamInfo.class);
+    StreamState state = Mockito.mock(StreamState.class);
+    when(state.getFirstSequence()).thenReturn(1L);
+    when(state.getLastSequence()).thenReturn(1L);
+    when(stream.getStreamState()).thenReturn(state);
+    when(jsm.getStreamInfo("rqueue-js-failed")).thenReturn(stream);
+    MessageInfo entry = Mockito.mock(MessageInfo.class);
+    when(entry.getData()).thenReturn(payload);
+    when(jsm.getMessage("rqueue-js-failed", 1L)).thenReturn(entry);
+    Headers invalid = new Headers();
+    invalid.add("X-RQ-Partition-Hash", "invalid");
+    Headers valid = new Headers();
+    valid.add("X-RQ-Partition-Hash", "0");
+    assertEquals(1, service.moveMessage(request).getCode());
+    when(entry.getHeaders()).thenReturn(invalid);
+    assertEquals(1, service.moveMessage(request).getCode());
+    verify(jsm, never()).deleteMessage("rqueue-js-failed", 1L, false);
+    when(entry.getHeaders()).thenReturn(valid);
+    assertTrue(service.moveMessage(request).isValue());
+    verify(js).publish(eq("rqueue.js.orders.partition.0"), any(Headers.class), eq(payload));
+    verify(jsm).deleteMessage("rqueue-js-failed", 1L, false);
   }
 
   @Test

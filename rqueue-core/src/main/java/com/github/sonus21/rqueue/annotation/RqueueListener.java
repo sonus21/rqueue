@@ -187,6 +187,14 @@ public @interface RqueueListener {
   String batchSize() default "-1";
 
   /**
+   * Fixed number of ordered partitions for this queue. Leave empty for normal delivery.
+   * A positive value enables keyed publishing via {@code enqueueWithKey}. Each partition
+   * processes one delivery at a time per consumer group. Configure worker concurrency separately.
+   * All listeners and producers for the same queue must agree on the count.
+   */
+  String partitionCount() default "";
+
+  /**
    * Exception types that are not retryable, defaults to empty.
    *
    * @return exceptions those will not be retried

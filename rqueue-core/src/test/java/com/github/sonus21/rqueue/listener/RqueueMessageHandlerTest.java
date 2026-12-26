@@ -394,10 +394,40 @@ class RqueueMessageHandlerTest extends TestBase {
     DummyMessageHandler messageHandler = applicationContext.getBean(DummyMessageHandler.class);
     MappingInformation mappingInformation = messageHandler.mappingInformation;
     assertEquals(expectedValue, mappingInformation.getBatchSize());
+    assertEquals(0, mappingInformation.getPartitionCount());
   }
 
   // ////////////////////////////////////////////////////////////////////
   // Invalid config tests
+
+  @ParameterizedTest
+  @CsvSource({"0,''", "-1,''", "abc,''", "1.5,''", "4,'high=5,low=2'"})
+  void rejectsInvalidPartitionConfiguration(String count, String priority) throws Exception {
+    try (StaticApplicationContext context = new StaticApplicationContext()) {
+      context
+          .getEnvironment()
+          .getPropertySources()
+          .addLast(new MapPropertySource(
+              "test", Map.of("payments.count", count, "payments.priority", priority)));
+      context.refresh();
+      RqueueMessageHandler handler = new RqueueMessageHandler();
+      handler.setApplicationContext(context);
+      Method method = PartitionedHandler.class.getMethod("onMessage", String.class);
+      IllegalStateException failure = assertThrows(
+          IllegalStateException.class,
+          () -> handler.getMappingForMethod(method, PartitionedHandler.class));
+      assertTrue(failure.getMessage().contains("partitionCount"));
+    }
+  }
+
+  private static class PartitionedHandler {
+    @RqueueListener(
+        value = "payments",
+        partitionCount = "${payments.count}",
+        priority = "${payments.priority}")
+    public void onMessage(String value) {}
+  }
+
   ///////////////////////////////////////////////////////////////////////
   @Test
   void multipleMessageHandlerWithDuplicateMapping() throws TimedOutException {

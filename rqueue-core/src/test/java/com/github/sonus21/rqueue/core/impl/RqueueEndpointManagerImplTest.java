@@ -91,6 +91,12 @@ class RqueueEndpointManagerImplTest extends TestBase {
   }
 
   @Test
+  void rejectsPartitionedRegistrationOnUnsupportedBroker() {
+    assertThrows(IllegalStateException.class, () -> rqueueEndpointManager.registerQueue(queue, 4));
+    assertFalse(rqueueEndpointManager.isQueueRegistered(queue));
+  }
+
+  @Test
   void isQueueRegistered() {
     assertFalse(rqueueEndpointManager.isQueueRegistered(queue));
     rqueueEndpointManager.registerQueue(queue);

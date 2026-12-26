@@ -62,7 +62,7 @@ public class ReactiveRqueueMessageEnqueuerImpl extends BaseMessageSender
 
   @SuppressWarnings("unchecked")
   private <T> Mono<T> pushReactiveMessage(
-      MessageBuilder builder,
+      EnvelopeBuilder builder,
       String queueName,
       String messageId,
       Object message,
@@ -71,15 +71,8 @@ public class ReactiveRqueueMessageEnqueuerImpl extends BaseMessageSender
       boolean isUnique,
       Function<RqueueMessage, Mono<T>> monoConverter) {
     QueueDetail queueDetail = EndpointRegistry.get(queueName);
-    RqueueMessage rqueueMessage = builder.build(
-        messageIdGenerator,
-        messageConverter,
-        queueName,
-        messageId,
-        message,
-        retryCount,
-        delayInMilliSecs,
-        messageHeaders);
+    RqueueMessage rqueueMessage =
+        buildEnvelope(builder, queueDetail, messageId, message, retryCount, delayInMilliSecs);
     try {
       Mono<Boolean> storeResult =
           (Mono<Boolean>) storeMessageMetadata(rqueueMessage, delayInMilliSecs, true, isUnique);
@@ -170,6 +163,59 @@ public class ReactiveRqueueMessageEnqueuerImpl extends BaseMessageSender
         periodInMilliSeconds,
         false,
         (rqueueMessage) -> Mono.just(Boolean.TRUE));
+  }
+
+  @Override
+  public Mono<String> enqueueWithKey(String queueName, String partitionKey, Object message) {
+    return enqueue(queueName, new KeyedMessage(partitionKey, message));
+  }
+
+  @Override
+  public Mono<Boolean> enqueueWithKey(
+      String queueName, String partitionKey, String messageId, Object message) {
+    return enqueue(queueName, messageId, new KeyedMessage(partitionKey, message));
+  }
+
+  @Override
+  public Mono<String> enqueueInWithKey(
+      String queueName, String partitionKey, Object message, long delayInMilliSecs) {
+    return enqueueIn(queueName, new KeyedMessage(partitionKey, message), delayInMilliSecs);
+  }
+
+  @Override
+  public Mono<Boolean> enqueueInWithKey(
+      String queueName,
+      String partitionKey,
+      String messageId,
+      Object message,
+      long delayInMilliSecs) {
+    return enqueueIn(
+        queueName, messageId, new KeyedMessage(partitionKey, message), delayInMilliSecs);
+  }
+
+  @Override
+  public Mono<String> enqueuePeriodicWithKey(
+      String queueName, String partitionKey, Object message, long period) {
+    return enqueuePeriodic(queueName, new KeyedMessage(partitionKey, message), period);
+  }
+
+  @Override
+  public Mono<Boolean> enqueuePeriodicWithKey(
+      String queueName, String partitionKey, String messageId, Object message, long period) {
+    return enqueuePeriodic(queueName, messageId, new KeyedMessage(partitionKey, message), period);
+  }
+
+  @Override
+  public Mono<String> enqueueWithKeyAndRetry(
+      String queueName, String partitionKey, Object message, int retryCount) {
+    return enqueueWithRetry(queueName, new KeyedMessage(partitionKey, message), retryCount);
+  }
+
+  @Override
+  public Mono<Boolean> enqueueWithKeyAndRetry(
+      String queueName, String partitionKey, String messageId, Object message, int retryCount) {
+    return enqueueWithRetry(
+        queueName, messageId, new KeyedMessage(partitionKey, message), retryCount);
   }
 
   @Override
@@ -284,23 +330,5 @@ public class ReactiveRqueueMessageEnqueuerImpl extends BaseMessageSender
     validatePeriod(periodInMilliSeconds);
     return pushReactivePeriodicMessageWithMessageId(
         queueName, messageId, message, periodInMilliSeconds);
-  }
-
-  @FunctionalInterface
-  private interface MonoConverter<T> {
-    T convert(Long id, Boolean success);
-  }
-
-  @FunctionalInterface
-  private interface MessageBuilder {
-    RqueueMessage build(
-        RqueueMessageIdGenerator messageIdGenerator,
-        MessageConverter converter,
-        String queueName,
-        String messageId,
-        Object message,
-        Integer retryCount,
-        Long delay,
-        MessageHeaders messageHeaders);
   }
 }

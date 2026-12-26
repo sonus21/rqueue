@@ -65,6 +65,9 @@ public class RqueueMessageHeaders {
    */
   public static final String CONSUMER_NAME = "consumerName";
 
+  /** In-memory routing hint for the broker. Never serialized in the message body. */
+  public static final String PARTITION_HASH = "partitionHash";
+
   private static final MessageHeaders emptyMessageHeaders =
       new MessageHeaders(Collections.emptyMap());
 
