@@ -17,16 +17,13 @@ nav_order: 3
 
 ---
 
-Rqueue supports **NATS JetStream** as a drop-in replacement for Redis. All listener,
-producer, and middleware APIs work identically — the only changes required are the
-dependency and two properties.
+Use **NATS JetStream** to process background jobs, retain events for replay, or
+[process messages in order by key](#ordered-processing-by-partition-key).
+Existing listeners can use ordinary delivery without setting a partition count.
 
 {: .highlight }
-**Scheduling support** — `enqueueIn`, `enqueueAt`, and `enqueuePeriodic` work on
-**NATS ≥ 2.12** (released Dec 2024). On older servers they throw
-`UnsupportedOperationException`. Rqueue detects support at startup via the server
-version and advertises `supportsDelayedEnqueue` accordingly. Immediate `enqueue` works
-on all NATS 2.2+ servers.
+Delayed and periodic delivery require **NATS 2.12 or later**. Rqueue detects
+scheduling support at startup. Immediate keyed publishing works without scheduling.
 
 ---
 
@@ -86,7 +83,7 @@ configuration, and diagnose issues.
 
 ### Streams and subjects
 
-Every registered queue maps to one **JetStream stream** and one **subject** derived
+By default a queue maps to one **JetStream stream** and one **subject** derived
 from the queue name. With the default `rqueue-js-` stream prefix and `rqueue.js.`
 subject prefix, a queue named `orders` becomes:
 
@@ -106,9 +103,138 @@ Priority sub-queues each get their own stream and subject:
 Streams and subjects are provisioned once at startup by `NatsStreamValidator` — there
 is no per-publish `getStreamInfo` round-trip.
 
+### Ordered processing by partition key
+
+For payments, use the account ID as the key. A debit and a credit for that account
+must run in order, even when different workers handle them. A payment on another
+partition can proceed while the debit is retrying.
+
+#### Configure the listener
+
+```java
+@RqueueListener(
+    value = "payments",
+    partitionCount = "${payments.partitions:4}",
+    concurrency = "4")
+public void process(Payment payment) {
+    ledger.apply(payment);
+}
+```
+
+Leave `partitionCount` unset for ordinary delivery. A positive integer enables
+partitioning. The placeholder above defaults to four. A count of one serializes
+all keys. Zero, negative values, and named priorities fail at startup.
+
+The count fixes how many partitions exist. Concurrency sets how many handlers
+a worker can run at once. Two keys can share a partition, so increasing worker
+concurrency beyond the partition count cannot increase parallelism within a group.
+
+The dashboard shows **Partitions** on the queue detail page for partitioned
+queues. At startup, the listener saves the count in the queue configuration
+and updates older records. The JetStream subjects still determine which
+partition layout is valid.
+
+#### Publish with the existing enqueuer
+
+Use `RqueueMessageEnqueuer` or `ReactiveRqueueMessageEnqueuer`. The same bean can
+publish to ordinary and partitioned queues. Choose one of these calls per payment.
+
+```java
+// Let Rqueue generate the message ID.
+String id = enqueuer.enqueueWithKey("payments", accountId, payment);
+
+// Or supply an ID for this payment, keeping the account ID as the routing key.
+boolean accepted = enqueuer.enqueueWithKey("payments", accountId, paymentId, payment);
+```
+
+The key must be a nonblank string. Use a distinct message ID for each payment.
+Reusing an account ID as the message ID can cause JetStream to deduplicate
+different payments. The listener receives the original payload. A partitioned
+queue rejects unkeyed sends, and an ordinary queue rejects keyed sends.
+
+| Operation | Example with a generated message ID |
+|---|---|
+| Send now | `enqueueWithKey("payments", accountId, payment)` |
+| Set the retry count | `enqueueWithKeyAndRetry("payments", accountId, payment, 3)` |
+| Delay by 30 seconds | `enqueueInWithKey("payments", accountId, payment, 30_000L)` |
+| Repeat every minute | `enqueuePeriodicWithKey("checks", accountId, check, 60_000L)` |
+
+Each method accepts an optional message ID immediately after the key. The reactive
+versions return `Mono<String>` for a generated ID and `Mono<Boolean>` for a supplied
+ID. Return the publisher from the reactive chain so it gets subscribed.
+
+A service without a local listener must register each destination once at startup.
+Use the same count and queue mode as the listener. Skip this step when the
+listener already registers the queue in the same application.
+
+```java
+endpointManager.registerQueue("payments", 4);
+endpointManager.registerQueue("tenant-events", QueueType.STREAM, 4);
+```
+
+#### Replay tenant events
+
+Use `QueueType.STREAM` from the first publish if you need replay. In the default
+queue mode, JetStream removes acknowledged messages. In stream mode each named
+consumer group tracks its own progress over the retained events.
+
+```java
+@RqueueListener(value = "tenant-events", mode = QueueType.STREAM,
+    partitionCount = "4", consumerName = "live")
+public void project(TenantEvent event) {
+    currentIndex.apply(event);
+}
+
+@RqueueListener(value = "tenant-events", mode = QueueType.STREAM,
+    partitionCount = "4", consumerName = "rebuild-v2")
+public void rebuild(TenantEvent event) {
+    nextIndex.apply(event);
+}
+```
+
+Publish with `enqueuer.enqueueWithKey("tenant-events", tenantId, event)`.
+Starting `rebuild-v2` with a new consumer name replays retained events without
+moving the `live` group's position. Reusing a name resumes that group's progress.
+The tenant ID controls ordering. Both listeners still receive events for **all**
+tenants, so filter in the handler for a single-tenant rebuild.
+
+#### Ordering, failures, and redrive
+
+* **Order** follows JetStream acceptance on each work subject. Coordinate concurrent
+  publishers when business order matters. Scheduled messages enter the partition
+  when their schedule fires.
+* **Retries** block the partition until the head message succeeds, is discarded,
+  moves to a dead-letter queue (DLQ), or reaches its delivery limit. Other partitions
+  continue. Delivery is at least once. Make handlers idempotent and finish side effects
+  before returning. Set `visibilityTimeout` above the longest processing time or
+  call `job.updateVisibilityTimeout(...)` to prevent overlapping attempts.
+* **DLQ redrive** uses the dashboard's **Move** action. Rqueue copies the hash into
+  the DLQ and computes the destination partition using its registered count. A
+  missing or malformed hash leaves the source message in place. A redriven message
+  joins the destination at the end of the queue.
+* **Changing the count** requires a new stream. Stop publishers, drain outstanding
+  work including scheduled deliveries, then switch publishers and workers together.
+  Rqueue rejects incompatible stream layouts to preserve ordering.
+
+#### Routing details
+
+Rqueue uses [Kafka’s keyed partitioning algorithm](https://github.com/apache/kafka/blob/4.1.0/clients/src/main/java/org/apache/kafka/clients/producer/internals/BuiltInPartitioner.java).
+It hashes the UTF-8 key with 32-bit Murmur2 (seed `0x9747b28c`) and computes
+`(hash & 0x7fffffff) % partitionCount`. With four partitions, `tenant-a` maps to
+partition 3 and `tenant-b` to partition 2.
+
+JetStream stores the full signed decimal hash in `X-RQ-Partition-Hash`. Rqueue
+discards the routing key after hashing and adds neither value to the serialized
+`RqueueMessage`. Retries retain the header. Periodic scheduling copies it to
+each new delivery.
+
+The payments example uses one stream with work subjects `rqueue.js.payments.partition.0`
+through `rqueue.js.payments.partition.3`. Each group has one filtered durable
+consumer per partition with explicit acknowledgments and `maxAckPending=1`.
+
 ### Pull consumers and the poll loop
 
-Rqueue uses **durable pull consumers**, not push consumers. Each
+Rqueue uses **durable pull consumers**. For unpartitioned queues each
 `(stream, consumerName)` pair has exactly one durable consumer created lazily on the
 first `pop()` call and cached in-process. The poll loop calls `fetchMessages(batchSize,
 fetchWait)` in a tight loop:
@@ -134,7 +260,8 @@ State that the Redis backend stores in keys, hashes, and sorted sets is stored i
 
 | Bucket | What it holds |
 |---|---|
-| `rqueue-queue-config` | Per-queue configuration, DLQ wiring, paused flag |
+| `rqueue-system-config` | Shared queue-name index using the configured prefix and queues suffix; no TTL. |
+| `rqueue-queue-config` | Per-queue configuration, including partition count, DLQ wiring, and paused flag |
 | `rqueue-message-metadata` | Per-message delivery status, retry count, soft-delete flag |
 | `rqueue-jobs` | Job execution history keyed by message ID |
 | `rqueue-locks` | Distributed locks for scheduler leadership |
@@ -144,27 +271,30 @@ State that the Redis backend stores in keys, hashes, and sorted sets is stored i
 KV entries are readable via `nats kv get <bucket> <key>` and are stored as JSON,
 making them straightforward to inspect without any Rqueue tooling.
 
+The dashboard reads queue names from a single key in `rqueue-system-config`, derived from
+`rqueue.key.prefix` and `rqueue.queues.key.suffix` (defaults: `__rq::` and `queues`),
+then sanitized for NATS KV (`__rq__queues` by default).
+Applications merge their listener queue names into this index on startup using atomic revision
+checks, even when queue configurations are unchanged. Dashboard requests do not scan the
+configuration bucket. After upgrading, restart all worker applications to populate the index;
+queues belonging only to applications that have not restarted are not included yet.
+
 ### Scheduled and delayed messages (NATS ≥ 2.12)
 
-Rqueue uses the **ADR-51** `Nats-Next-Deliver-Time` header to schedule messages.
-When `enqueueIn("orders", payload, 30_000)` is called, Rqueue publishes the message
-with:
+For a delayed publish, Rqueue sends a message to `<base>.sched.<messageId>`.
+JetStream delivers it to `Nats-Schedule-Target` at the specified UTC time.
+For example, a delayed payment assigned to partition 3 uses these headers.
 
+```text
+Nats-Schedule: @at 2026-05-09T12:30:00Z
+Nats-Schedule-Target: rqueue.js.payments.partition.3
+Nats-Rollup: sub
+X-RQ-Partition-Hash: -502566269
 ```
-Nats-Next-Deliver-Time: 2026-05-09T12:30:00Z   ← RFC 3339 UTC, computed from now + delayMs
-Nats-Msg-Id:            <id>-at-<processAtMs>   ← dedup key (see below)
-Rqueue-Process-At:      1746789000000           ← epoch-ms, restored on delivery
-```
 
-The NATS server holds the message and delivers it only when wall-clock time reaches the
-specified timestamp. No polling loop or Redis `ZRANGEBYSCORE` equivalent is involved —
-delivery is server-side.
-
-**Periodic messages** (`enqueuePeriodic`) work the same way: after the listener
-processes a period, Rqueue republishes the message with a new
-`Nats-Next-Deliver-Time` set to `now + period`, triggering the next delivery.
-
-**Scheduling requires NATS ≥ 2.12.** Rqueue auto-detects support at startup.
+Rqueue also sends `Nats-Msg-Id` and `Rqueue-Process-At`. For periodic jobs,
+the worker schedules the next occurrence before invoking the handler. It advances
+the previous scheduled time by one period and carries forward the partition hash.
 
 ### Deduplication key shape
 
@@ -215,10 +345,15 @@ The NATS backend supports the full explore panel:
   `JetStreamManagement.getMessage()`.
 * **Move messages** — `moveMessage()` reads each message from the source stream,
   republishes it to the destination stream (stripping `Nats-Msg-Id` to avoid dedup
-  collisions), then hard-deletes the source sequence.
+  collisions), then hard-deletes the source sequence. Use this operation for DLQ
+  redrive. It routes using the saved hash and the destination’s partition count.
+  If a partitioned destination requires a missing or invalid hash, the source
+  message stays in place.
 * **Re-enqueue** — `enqueueMessage()` looks up the `RqueueMessage` from the metadata
-  store and republishes it immediately without a `Nats-Next-Deliver-Time` header so the
-  poller picks it up on its next fetch.
+  store and republishes it immediately without a `Nats-Schedule` header so the
+  poller picks it up on its next fetch. Metadata alone has no partition hash.
+  For a partitioned queue, move the original JetStream message from the DLQ
+  or publish with `enqueueWithKey` using the original key.
 * **Soft-delete** — marks the metadata record as deleted; the stream message persists
   (JetStream streams are append-only), but the dashboard and consumers honor the
   `deleted` flag.
@@ -326,7 +461,7 @@ Consumer properties control the durable pull consumers Rqueue creates for each
 |---|---|---|---|
 | `ack-wait` | `Duration` | `30s` | Time the server waits for an ack before redelivering. Must be longer than your slowest message handler. |
 | `max-deliver` | `long` | `3` | Delivery attempts before a message is forwarded to the DLQ. |
-| `max-ack-pending` | `long` | `1000` | Maximum unacked messages a consumer can hold before the server stops delivering. |
+| `max-ack-pending` | `long` | `1000` | Maximum unacked messages per consumer. Ordered partitions always use 1. |
 | `fetch-wait` | `Duration` | `2s` | How long `pop()` blocks waiting for messages before returning empty. |
 
 {: .warning }
@@ -456,6 +591,7 @@ Match TTL values to your `rqueue.worker.registry.*` settings:
 
 ```sh
 # Persistent state — no TTL
+nats kv add rqueue-system-config     --replicas=3 --storage=file
 nats kv add rqueue-queue-config      --replicas=3 --storage=file
 nats kv add rqueue-message-metadata  --replicas=3 --storage=file
 
@@ -536,8 +672,7 @@ void runEtl(String id, @Header(RqueueMessageHeaders.JOB) Job job) {
 
 ### Scheduling requires NATS ≥ 2.12
 
-`enqueueIn`, `enqueueAt`, and `enqueuePeriodic` throw `UnsupportedOperationException`
-at runtime on NATS < 2.12. Rqueue detects the server version at startup and sets the
+Delayed and periodic publishes require NATS 2.12 or later. Rqueue detects the server version at startup and sets the
 `supportsDelayedEnqueue` capability flag accordingly. You can check it programmatically:
 
 ```java
@@ -550,18 +685,14 @@ if (broker.capabilities().supportsDelayedEnqueue()) {
 }
 ```
 
-### Periodic message silently dropped after retry (dedup window)
+### Duplicate publish when a periodic job retries
 
-When a periodic message handler fails and Rqueue republishes the "next period" message,
-the new publish uses the same `Nats-Msg-Id` (`id-at-<newProcessAt>`) as the original
-scheduled publish. If the retry happens within the server's dedup window and the same
-`id-at-processAt` key was already seen, NATS silently drops the second publish — the
-message is lost. This can happen if a retry races with a scheduled re-publish within
-the same period.
-
-Mitigation: keep handler idempotent and `numRetries` low. With the default dedup window
-the risk is low, but handlers that retry many times within a single period can
-encounter this.
+Rqueue schedules the next occurrence before running the handler. If the handler
+fails, a retry can schedule that same occurrence again. Within the deduplication
+window, JetStream keeps the first publish and suppresses the duplicate. Check
+`Nats-Msg-Id` to distinguish retries from distinct occurrences. Each new period
+has a different scheduled time. Keep the handler idempotent because JetStream can
+redeliver the current occurrence.
 
 ### `WORK_QUEUE` retention deletes on first ack
 
@@ -602,6 +733,7 @@ in your cluster (or leave it at `1` for single-node deployments).
 | Feature | Redis backend | NATS backend |
 |---|---|---|
 | Immediate enqueue | Supported | Supported |
+| Ordered partitions (`partitionCount` and `enqueueWithKey`) | Unsupported | One outstanding delivery per partition per group |
 | `enqueueIn` / `enqueueAt` (delayed) | Supported | Supported on NATS ≥ 2.12 |
 | `enqueuePeriodic` (recurring) | Supported | Supported on NATS ≥ 2.12 |
 | Long-running job keep-alive | Supported | Supported via `job.updateVisibilityTimeout()` → `+WIP` |
@@ -610,7 +742,7 @@ in your cluster (or leave it at `1` for single-node deployments).
 | `@RqueueHandler(primary)` | Supported | Ignored with boot warning |
 | Dashboard explore / browse | Full support | Full support |
 | Dashboard move messages | Supported | Supported |
-| Dashboard re-enqueue | Supported | Supported |
+| Dashboard re-enqueue | Supported | Ordinary queues only. Use move for partitioned DLQ redrive. |
 | Dashboard purge queue | Supported | Not supported — use `nats stream purge` |
 | Charts and stats graphs | Supported | Queue sizes only |
 | Reactive enqueue | Supported | Supported |

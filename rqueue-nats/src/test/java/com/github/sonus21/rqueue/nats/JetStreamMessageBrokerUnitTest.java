@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -46,6 +47,7 @@ import io.nats.client.Message;
 import io.nats.client.MessageHandler;
 import io.nats.client.PullSubscribeOptions;
 import io.nats.client.api.ConsumerInfo;
+import io.nats.client.api.MessageInfo;
 import io.nats.client.api.PublishAck;
 import io.nats.client.api.RetentionPolicy;
 import io.nats.client.api.SequenceInfo;
@@ -140,6 +142,52 @@ class JetStreamMessageBrokerUnitTest {
         new RqJacksonSerDes(SerializationUtils.getObjectMapper()),
         provisioner);
     return new Fixture(conn, js, jsm, provisioner, broker);
+  }
+
+  @Test
+  void partitionPeekUsesFirstRetainedMessageIfConsumerDisappears() throws Exception {
+    Fixture f = newFixture(RqueueNatsConfig.defaults());
+    var queue = queueNamed("orders");
+    when(queue.getPartitionCount()).thenReturn(1);
+    var stream = streamInfo(12, 12, 1, RetentionPolicy.Limits);
+    when(f.jsm.getStreamInfo("rqueue-js-orders")).thenReturn(stream);
+    var missing = mock(JetStreamApiException.class);
+    when(missing.getErrorCode()).thenReturn(404);
+    when(f.jsm.getConsumerInfo("rqueue-js-orders", "live-partition-0")).thenThrow(missing);
+    var entry = mock(MessageInfo.class);
+    when(entry.getSeq()).thenReturn(12L);
+    var message = RqueueMessage.builder().id("retained").message("payload").build();
+    when(entry.getData())
+        .thenReturn(new RqJacksonSerDes(SerializationUtils.getObjectMapper()).serialize(message));
+    when(f.jsm.getNextMessage("rqueue-js-orders", 12L, "rqueue.js.orders.partition.0"))
+        .thenReturn(entry);
+
+    assertEquals(List.of(message), f.broker.peek(queue, "live", 0, 1));
+  }
+
+  @Test
+  void partitionPeekReportsConsumerAndSubjectLookupFailures() throws Exception {
+    Fixture f = newFixture(RqueueNatsConfig.defaults());
+    var queue = queueNamed("orders");
+    when(queue.getPartitionCount()).thenReturn(2);
+    var stream = streamInfo(1, 2, 2, RetentionPolicy.Limits);
+    when(f.jsm.getStreamInfo("rqueue-js-orders")).thenReturn(stream);
+    var unavailable = mock(JetStreamApiException.class);
+    when(unavailable.getErrorCode()).thenReturn(503);
+    when(f.jsm.getConsumerInfo("rqueue-js-orders", "live-partition-0")).thenThrow(unavailable);
+    var denied = mock(JetStreamApiException.class);
+    when(denied.getApiErrorCode()).thenReturn(10039);
+    when(f.jsm.getNextMessage("rqueue-js-orders", 1L, "rqueue.js.orders.partition.0"))
+        .thenThrow(denied);
+
+    assertSame(
+        unavailable,
+        assertThrows(RqueueNatsException.class, () -> f.broker.peek(queue, "live", 0, 1))
+            .getCause());
+    assertSame(
+        denied,
+        assertThrows(RqueueNatsException.class, () -> f.broker.peek(queue, 0, 1))
+            .getCause());
   }
 
   @Test

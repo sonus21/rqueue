@@ -18,9 +18,10 @@ package com.github.sonus21.rqueue.utils;
 
 import static org.springframework.util.Assert.notNull;
 
-public final class Validator {
+import lombok.experimental.UtilityClass;
 
-  private Validator() {}
+@UtilityClass
+public class Validator {
 
   public static void validateMessage(Object message) {
     notNull(message, "message cannot be null");

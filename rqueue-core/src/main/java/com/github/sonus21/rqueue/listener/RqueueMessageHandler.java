@@ -331,6 +331,12 @@ public class RqueueMessageHandler extends AbstractMethodMessageHandler<MappingIn
     Map<String, Integer> priorityMap = resolvePriority(rqueueListener);
     String priorityGroup = resolvePriorityGroup(rqueueListener);
     int batchSize = getBatchSize(rqueueListener, concurrency);
+    int partitionCount = resolvePartitionCount(rqueueListener);
+    if (partitionCount > 0
+        && priorityMap.keySet().stream()
+            .anyMatch(key -> !Constants.DEFAULT_PRIORITY_KEY.equals(key))) {
+      throw new IllegalStateException("partitionCount cannot be combined with priority routing");
+    }
     String natsConsumerName =
         ValueResolver.resolveKeyToString(getApplicationContext(), rqueueListener.consumerName());
     MappingInformation mappingInformation = MappingInformation.builder()
@@ -344,6 +350,7 @@ public class RqueueMessageHandler extends AbstractMethodMessageHandler<MappingIn
         .priorityGroup(priorityGroup)
         .priority(priorityMap)
         .batchSize(batchSize)
+        .partitionCount(partitionCount)
         .doNotRetry(new HashSet<>(Arrays.asList(rqueueListener.doNotRetry())))
         .consumerName(natsConsumerName.isEmpty() ? null : natsConsumerName)
         .queueType(rqueueListener.mode())
@@ -353,6 +360,16 @@ public class RqueueMessageHandler extends AbstractMethodMessageHandler<MappingIn
     }
     logger.warn("Invalid Queue '" + mappingInformation + "' configuration");
     return null;
+  }
+
+  private int resolvePartitionCount(RqueueListener listener) {
+    if (listener.partitionCount().isBlank()) {
+      return 0;
+    }
+    String count =
+        ValueResolver.resolveKeyToString(getApplicationContext(), listener.partitionCount());
+    String error = "partitionCount must be a positive integer";
+    return parseInt(count, error, error);
   }
 
   private int getBatchSize(RqueueListener rqueueListener, Concurrency concurrency) {

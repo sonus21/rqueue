@@ -71,6 +71,59 @@ public class RqueueMessageEnqueuerImpl extends BaseMessageSender implements Rque
   }
 
   @Override
+  public String enqueueWithKey(String queueName, String partitionKey, Object message) {
+    return enqueue(queueName, new KeyedMessage(partitionKey, message));
+  }
+
+  @Override
+  public boolean enqueueWithKey(
+      String queueName, String partitionKey, String messageId, Object message) {
+    return enqueue(queueName, messageId, new KeyedMessage(partitionKey, message));
+  }
+
+  @Override
+  public String enqueueInWithKey(
+      String queueName, String partitionKey, Object message, long delayInMilliSecs) {
+    return enqueueIn(queueName, new KeyedMessage(partitionKey, message), delayInMilliSecs);
+  }
+
+  @Override
+  public boolean enqueueInWithKey(
+      String queueName,
+      String partitionKey,
+      String messageId,
+      Object message,
+      long delayInMilliSecs) {
+    return enqueueIn(
+        queueName, messageId, new KeyedMessage(partitionKey, message), delayInMilliSecs);
+  }
+
+  @Override
+  public String enqueuePeriodicWithKey(
+      String queueName, String partitionKey, Object message, long period) {
+    return enqueuePeriodic(queueName, new KeyedMessage(partitionKey, message), period);
+  }
+
+  @Override
+  public boolean enqueuePeriodicWithKey(
+      String queueName, String partitionKey, String messageId, Object message, long period) {
+    return enqueuePeriodic(queueName, messageId, new KeyedMessage(partitionKey, message), period);
+  }
+
+  @Override
+  public String enqueueWithKeyAndRetry(
+      String queueName, String partitionKey, Object message, int retryCount) {
+    return enqueueWithRetry(queueName, new KeyedMessage(partitionKey, message), retryCount);
+  }
+
+  @Override
+  public boolean enqueueWithKeyAndRetry(
+      String queueName, String partitionKey, String messageId, Object message, int retryCount) {
+    return enqueueWithRetry(
+        queueName, messageId, new KeyedMessage(partitionKey, message), retryCount);
+  }
+
+  @Override
   public String enqueue(String queueName, Object message) {
     validateBasic(queueName, message);
     return pushMessage(queueName, null, message, null, null, false);

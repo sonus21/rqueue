@@ -21,11 +21,13 @@ import com.github.sonus21.rqueue.listener.QueueDetail;
 import com.github.sonus21.rqueue.metrics.RqueueQueueMetricsProvider;
 import com.github.sonus21.rqueue.nats.RqueueNatsConfig;
 import com.github.sonus21.rqueue.nats.RqueueNatsException;
+import com.github.sonus21.rqueue.nats.internal.NatsPartitions;
 import io.nats.client.JetStreamApiException;
 import io.nats.client.JetStreamManagement;
 import io.nats.client.api.ConsumerInfo;
 import io.nats.client.api.StreamInfo;
 import java.io.IOException;
+import java.util.function.ToLongFunction;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -106,6 +108,20 @@ public class NatsRqueueQueueMetricsProvider implements RqueueQueueMetricsProvide
     }
   }
 
+  private long consumerTotal(
+      QueueDetail q, String stream, String group, ToLongFunction<ConsumerInfo> counter)
+      throws IOException, JetStreamApiException {
+    NatsPartitions partitions = NatsPartitions.of(config, q);
+    long total = 0;
+    for (int i = 0; i < partitions.consumerCount(); i++) {
+      ConsumerInfo info = jsm.getConsumerInfo(stream, partitions.durable(group, i));
+      if (info != null) {
+        total += counter.applyAsLong(info);
+      }
+    }
+    return total;
+  }
+
   /**
    * Per-consumer pending depth: {@code ConsumerInfo.numPending}, the JetStream-tracked count of
    * messages this durable has yet to deliver. Falls back to the queue-level stream count when
@@ -125,8 +141,7 @@ public class NatsRqueueQueueMetricsProvider implements RqueueQueueMetricsProvide
     }
     String stream = config.getStreamPrefix() + q.getName();
     try {
-      ConsumerInfo ci = jsm.getConsumerInfo(stream, consumerName);
-      return ci == null ? 0L : ci.getNumPending();
+      return consumerTotal(q, stream, consumerName, ConsumerInfo::getNumPending);
     } catch (JetStreamApiException e) {
       // consumer or stream not yet provisioned — fall back to stream-level count rather than 0,
       // so the gauge reads the same as the bare-queue overload during the bootstrap window.
@@ -162,8 +177,7 @@ public class NatsRqueueQueueMetricsProvider implements RqueueQueueMetricsProvide
     }
     String stream = config.getStreamPrefix() + q.getName();
     try {
-      ConsumerInfo ci = jsm.getConsumerInfo(stream, consumerName);
-      return ci == null ? 0L : ci.getNumAckPending();
+      return consumerTotal(q, stream, consumerName, ConsumerInfo::getNumAckPending);
     } catch (JetStreamApiException e) {
       log.log(
           Level.FINE,

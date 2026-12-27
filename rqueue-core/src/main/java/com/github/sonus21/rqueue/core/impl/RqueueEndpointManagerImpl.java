@@ -73,7 +73,18 @@ public class RqueueEndpointManagerImpl extends BaseMessageSender implements Rque
 
   @Override
   public void registerQueue(String name, QueueType type, String... priorities) {
-    registerQueueInternal(name, type, priorities);
+    registerQueueInternal(name, type, 0, priorities);
+  }
+
+  @Override
+  public void registerQueue(String name, QueueType type, int partitionCount) {
+    if (partitionCount < 1) {
+      throw new IllegalArgumentException("partitionCount must be a positive integer");
+    }
+    if (!messageBroker.supportsPartitioning()) {
+      throw new IllegalStateException("Broker does not support partitionCount for queue " + name);
+    }
+    registerQueueInternal(name, type, partitionCount);
   }
 
   @Override

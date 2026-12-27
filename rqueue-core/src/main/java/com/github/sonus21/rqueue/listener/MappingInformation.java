@@ -49,6 +49,10 @@ class MappingInformation implements Comparable<MappingInformation> {
   private final Map<String, Integer> priority;
   private final boolean primary;
   private final int batchSize;
+
+  @EqualsAndHashCode.Include
+  private final int partitionCount;
+
   private final Set<Class<? extends Throwable>> doNotRetry;
 
   @Builder.Default

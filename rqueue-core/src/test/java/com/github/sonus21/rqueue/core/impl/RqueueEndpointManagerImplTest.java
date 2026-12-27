@@ -20,7 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 
 import com.github.sonus21.TestBase;
 import com.github.sonus21.rqueue.CoreUnitTest;
@@ -88,6 +90,18 @@ class RqueueEndpointManagerImplTest extends TestBase {
   @AfterEach
   public void clean() {
     EndpointRegistry.delete();
+  }
+
+  @Test
+  void legacyEndpointManagerCannotSilentlyRegisterAnOrdinaryQueue() {
+    var manager = mock(RqueueEndpointManager.class, CALLS_REAL_METHODS);
+    assertThrows(UnsupportedOperationException.class, () -> manager.registerQueue(queue, 4));
+  }
+
+  @Test
+  void rejectsPartitionedRegistrationOnUnsupportedBroker() {
+    assertThrows(IllegalStateException.class, () -> rqueueEndpointManager.registerQueue(queue, 4));
+    assertFalse(rqueueEndpointManager.isQueueRegistered(queue));
   }
 
   @Test

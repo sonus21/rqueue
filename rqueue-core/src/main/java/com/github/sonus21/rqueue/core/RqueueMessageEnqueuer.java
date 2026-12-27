@@ -25,25 +25,16 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.messaging.converter.MessageConverter;
 
 /**
- * RqueueMessageEnqueuer enqueue message to Redis queue using different mechanism. Use any of the
- * methods from this interface to enqueue message to any queue. Queue must exist, if a queue does
- * not exist then it will throw an error of the
- * {@link com.github.sonus21.rqueue.exception.QueueDoesNotExist}. In such case register your queue
- * using {@link RqueueEndpointManager#registerQueue(String, String...)} method.
+ * Publishes messages to registered queues. Applications without a local listener can register
+ * destinations using {@link RqueueEndpointManager}.
  *
- * <p>There are four types of interfaces in this
+ * <p>For queues configured with {@link RqueueListener#partitionCount()}, use the keyed methods.
+ * The key determines ordering independently of the message ID. Listeners receive the original
+ * payload.
  *
- * <p>enqueueXYZ : Messages enqueue using this method shall be consumed as soon as possible
- *
- * <p>enqueueInXYZ: Messages enqueue using enqueueInXYZ shall be consumed once the given time is
- * elapsed, like in 30 seconds.
- *
- * <p>enqueueAtXYZ: Messages send using enqueueAtXYZ shall be consumed as soon as the given time is
- * reached for example 3PM tomorrow.
- *
- * <p>enqueueUniqueXYZ: This method enqueue unique messages on a queue. New messages overwrite the
- * existing message, the overwriting only works till the point message is not consumed, once message
- * is consumed it's of no use. Uniqueness is only inside the queue.
+ * <p>Use {@code enqueue} for immediate delivery, {@code enqueueIn} for a delay, and
+ * {@code enqueueAt} for a specific time. Where supported, {@code enqueueUnique} replaces a
+ * pending message with the same ID on the same queue.
  *
  * @author Sonu Kumar
  */
@@ -67,6 +58,39 @@ public interface RqueueMessageEnqueuer {
    * @return message was enqueue successfully or failed.
    */
   boolean enqueue(String queueName, String messageId, Object message);
+
+  /** Publish a message using a stable, nonblank partition key. Returns the generated message ID. */
+  String enqueueWithKey(String queueName, String partitionKey, Object message);
+
+  /** Publish a message using a stable, nonblank partition key. Uses the supplied message ID. */
+  boolean enqueueWithKey(String queueName, String partitionKey, String messageId, Object message);
+
+  /** Join the partition when the delay expires. Returns the generated message ID. */
+  String enqueueInWithKey(
+      String queueName, String partitionKey, Object message, long delayInMilliSecs);
+
+  /** Join the partition when the delay expires. Uses the supplied message ID. */
+  boolean enqueueInWithKey(
+      String queueName,
+      String partitionKey,
+      String messageId,
+      Object message,
+      long delayInMilliSecs);
+
+  /** Schedule recurring work with the same partition key. Returns the generated message ID. */
+  String enqueuePeriodicWithKey(String queueName, String partitionKey, Object message, long period);
+
+  /** Schedule recurring work with the same partition key. Uses the supplied message ID. */
+  boolean enqueuePeriodicWithKey(
+      String queueName, String partitionKey, String messageId, Object message, long period);
+
+  /** Override the retry count for this message. Returns the generated message ID. */
+  String enqueueWithKeyAndRetry(
+      String queueName, String partitionKey, Object message, int retryCount);
+
+  /** Override the retry count for this message. Uses the supplied message ID. */
+  boolean enqueueWithKeyAndRetry(
+      String queueName, String partitionKey, String messageId, Object message, int retryCount);
 
   /**
    * Enqueue unique message on a given queue without any delay, consume as soon as possible.

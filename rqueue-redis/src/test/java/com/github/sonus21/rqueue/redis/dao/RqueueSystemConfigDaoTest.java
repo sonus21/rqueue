@@ -25,6 +25,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.github.sonus21.TestBase;
 import com.github.sonus21.rqueue.common.RqueueRedisTemplate;
@@ -62,6 +63,13 @@ class RqueueSystemConfigDaoTest extends TestBase {
   public void init() {
     MockitoAnnotations.openMocks(this);
     rqueueSystemConfigDao = new RqueueSystemConfigDaoImpl(rqueueRedisTemplate, rqueueConfig);
+  }
+
+  @Test
+  void sharedIndexDefaultsLeaveRedisQueueDiscoveryToTheSetStore() {
+    rqueueSystemConfigDao.registerQueueNames(List.of(queueName));
+    assertEquals(List.of(), rqueueSystemConfigDao.getQueueNames());
+    verifyNoInteractions(rqueueRedisTemplate);
   }
 
   @Test

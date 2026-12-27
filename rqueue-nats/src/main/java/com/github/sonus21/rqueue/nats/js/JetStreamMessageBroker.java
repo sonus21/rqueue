@@ -14,10 +14,12 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import com.github.sonus21.rqueue.core.RqueueMessage;
 import com.github.sonus21.rqueue.core.spi.Capabilities;
 import com.github.sonus21.rqueue.core.spi.MessageBroker;
+import com.github.sonus21.rqueue.core.spi.SubscriberView;
 import com.github.sonus21.rqueue.enums.QueueType;
 import com.github.sonus21.rqueue.listener.QueueDetail;
 import com.github.sonus21.rqueue.nats.RqueueNatsConfig;
 import com.github.sonus21.rqueue.nats.RqueueNatsException;
+import com.github.sonus21.rqueue.nats.internal.NatsPartitions;
 import com.github.sonus21.rqueue.nats.internal.NatsProvisioner;
 import com.github.sonus21.rqueue.serdes.RqJacksonSerDes;
 import com.github.sonus21.rqueue.serdes.RqueueSerDes;
@@ -31,6 +33,8 @@ import io.nats.client.JetStreamManagement;
 import io.nats.client.JetStreamSubscription;
 import io.nats.client.Message;
 import io.nats.client.PullSubscribeOptions;
+import io.nats.client.api.ConsumerInfo;
+import io.nats.client.api.MessageInfo;
 import io.nats.client.impl.Headers;
 import java.io.IOException;
 import java.time.Duration;
@@ -39,8 +43,11 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -56,8 +63,8 @@ import reactor.core.publisher.Mono;
  * with the v1 capability set declaring no scheduled introspection. NATS itself will redeliver
  * unacked messages after {@code ackWait}.
  *
- * <p>Delayed enqueue and any scheduled/cron features throw {@link UnsupportedOperationException}.
- * {@code moveExpired} is a no-op returning 0; redelivery is handled by JetStream's ack-wait timer.
+ * <p>Partitioned queues use one filtered durable per partition and group. JetStream limits each to
+ * one outstanding delivery. Delayed messages enter the partition when the server schedule fires.
  */
 public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
 
@@ -117,23 +124,17 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
   private final boolean schedulingSupported;
   private final Capabilities caps;
 
-  /**
-   * keyed by {@code "<consumerName>::<RqueueMessage.id>"}, value is the underlying NATS
-   * Message for ack/nak. The consumer prefix is required for Limits-retention streams where
-   * multiple durable consumers each receive their own copy of every message — keying on
-   * just the message id would let one consumer's {@code put} overwrite another's, and the
-   * subsequent ack would target the wrong NATS Message handle (leaving the original delivery
-   * stuck in {@code numAckPending} until {@code AckWait} expires).
-   */
-  private final ConcurrentHashMap<String, Message> inFlight = new ConcurrentHashMap<>();
+  // Different queues or replay groups can deliver the same id concurrently.
+  private record DeliveryKey(String queue, String group, String id) {}
 
-  private static String inFlightKey(String consumerName, String messageId) {
-    return (consumerName == null ? "" : consumerName) + "::" + messageId;
-  }
+  private final ConcurrentHashMap<DeliveryKey, Message> inFlight = new ConcurrentHashMap<>();
 
   /**
    * Cached pull subscriptions keyed by stream + consumerName so we don't re-bind on every pop.
    */
+  private final ConcurrentHashMap<String, PartitionPoller> partitionPollers =
+      new ConcurrentHashMap<>();
+
   private final ConcurrentHashMap<String, JetStreamSubscription> subscriptionCache =
       new ConcurrentHashMap<>();
 
@@ -219,14 +220,6 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
     return subjectFor(q) + SCHED_SUBJECT_SUFFIX + msgId;
   }
 
-  /**
-   * Wildcard pattern covering all scheduler subjects for a queue, used when registering
-   * the stream's subject list. E.g. {@code rqueue.js.orders.sched.*}.
-   */
-  static String schedSubjectPattern(String workSubject) {
-    return workSubject + SCHED_SUBJECT_SUFFIX + "*";
-  }
-
   /** Stream description shown in {@code nats stream info} so operators can map back to rqueue. */
   private static String streamDescription(QueueDetail q) {
     return "rqueue queue: " + q.getName();
@@ -246,44 +239,24 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
   // ---- MessageBroker -----------------------------------------------------
 
   @Override
+  public boolean supportsPartitioning() {
+    return true;
+  }
+
+  @Override
   public void enqueue(QueueDetail q, RqueueMessage m) {
-    String subject = subjectFor(q);
-    String stream = streamFor(q);
-    provisioner.ensureStream(stream, List.of(subject), q.getType(), streamDescription(q));
-    Headers headers = new Headers();
-    if (m.getId() != null) {
-      headers.add("Nats-Msg-Id", m.getId());
-    }
-    try {
-      byte[] payload = serdes.serialize(m);
-      js.publish(subject, headers, payload);
-    } catch (IOException | JetStreamApiException e) {
-      throw new RqueueNatsException(
-          "Failed to enqueue message id="
-              + m.getId()
-              + " queue="
-              + q.getName()
-              + " subject="
-              + subject,
-          e);
-    } catch (RuntimeException e) {
-      throw new RqueueNatsException(
-          "Failed to serialize/enqueue message id="
-              + m.getId()
-              + " queue="
-              + q.getName()
-              + " subject="
-              + subject,
-          e);
-    }
+    enqueue(q, null, m);
   }
 
   @Override
   public void enqueue(QueueDetail q, String priority, RqueueMessage m) {
-    String subject = subjectFor(q, priority);
+    NatsPartitions partitions = new NatsPartitions(subjectFor(q, priority), q.getPartitionCount());
+    partitions.checkPriority(priority);
+    Headers headers = NatsPartitions.publishHeaders(m);
+    String subject = partitions.route(headers);
     String stream = streamFor(q, priority);
-    provisioner.ensureStream(stream, List.of(subject), q.getType(), streamDescription(q, priority));
-    Headers headers = new Headers();
+    partitions.ensureStream(
+        provisioner, stream, q.getType(), streamDescription(q, priority), false);
     if (m.getId() != null) {
       headers.add("Nats-Msg-Id", m.getId());
     }
@@ -317,6 +290,35 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
 
   @Override
   public void enqueueWithDelay(QueueDetail q, RqueueMessage m, long delayMs) {
+    enqueueWithDelay(q, m, delayMs, NatsPartitions.publishHeaders(m));
+  }
+
+  @Override
+  public void scheduleNext(
+      QueueDetail q, String messageKey, RqueueMessage message, long expirySeconds) {
+    long delayMs = Math.max(0, message.getProcessAt() - System.currentTimeMillis());
+    enqueueWithDelay(q, message, delayMs, deliveryHeaders(q, message));
+  }
+
+  // The poller replaces Spring headers. Read the original JetStream delivery before acking
+  // and carry only its routing hash, never old deduplication or scheduling headers.
+  private Headers deliveryHeaders(QueueDetail q, RqueueMessage message) {
+    Message delivery =
+        inFlight.get(new DeliveryKey(q.getName(), q.resolvedConsumerName(), message.getId()));
+    if (delivery == null) {
+      return NatsPartitions.publishHeaders(message);
+    }
+    Headers headers = new Headers();
+    if (delivery.getHeaders() != null) {
+      String hash = delivery.getHeaders().getFirst(NatsPartitions.HASH_HEADER);
+      if (hash != null) {
+        headers.add(NatsPartitions.HASH_HEADER, hash);
+      }
+    }
+    return headers;
+  }
+
+  private void enqueueWithDelay(QueueDetail q, RqueueMessage m, long delayMs, Headers headers) {
     if (!schedulingSupported) {
       throw new RqueueNatsException(
           "NATS message scheduling (ADR-51) is not available: the connected server is older than "
@@ -325,16 +327,12 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
               + NatsProvisioner.SCHEDULING_MIN_VERSION
               + "+ or use the Redis backend for delayed messages.");
     }
-    String workSubject = subjectFor(q);
+    NatsPartitions partitions = NatsPartitions.of(config, q);
+    String workSubject = partitions.route(headers);
     String stream = streamFor(q);
-    provisioner.ensureStream(
-        stream,
-        List.of(workSubject, schedSubjectPattern(workSubject)),
-        q.getType(),
-        streamDescription(q),
-        true);
+    partitions.ensureStream(provisioner, stream, q.getType(), streamDescription(q), true);
     String schedSubject = schedSubjectFor(q, m.getId());
-    Headers headers = buildSchedulingHeaders(m, delayMs, workSubject);
+    addSchedulingHeaders(headers, m, delayMs, workSubject);
     try {
       byte[] payload = serdes.serialize(m);
       js.publish(schedSubject, headers, payload);
@@ -361,10 +359,13 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
 
   @Override
   public Mono<Void> enqueueReactive(QueueDetail q, RqueueMessage m) {
-    String subject = subjectFor(q);
+    Headers headers = NatsPartitions.publishHeaders(m);
+    String subject;
     String stream = streamFor(q);
     try {
-      provisioner.ensureStream(stream, List.of(subject), q.getType(), streamDescription(q));
+      NatsPartitions partitions = NatsPartitions.of(config, q);
+      subject = partitions.route(headers);
+      partitions.ensureStream(provisioner, stream, q.getType(), streamDescription(q), false);
     } catch (Exception e) {
       return Mono.error(new RqueueNatsException(
           "Failed to provision stream for reactive enqueue id="
@@ -373,7 +374,6 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
               + q.getName(),
           e));
     }
-    Headers headers = new Headers();
     if (m.getId() != null) {
       headers.add("Nats-Msg-Id", m.getId());
     }
@@ -414,15 +414,13 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
               + NatsProvisioner.SCHEDULING_MIN_VERSION
               + "+ or use the Redis backend for delayed messages."));
     }
-    String workSubject = subjectFor(q);
+    Headers headers = NatsPartitions.publishHeaders(m);
+    String workSubject;
     String stream = streamFor(q);
     try {
-      provisioner.ensureStream(
-          stream,
-          List.of(workSubject, schedSubjectPattern(workSubject)),
-          q.getType(),
-          streamDescription(q),
-          true);
+      NatsPartitions partitions = NatsPartitions.of(config, q);
+      workSubject = partitions.route(headers);
+      partitions.ensureStream(provisioner, stream, q.getType(), streamDescription(q), true);
     } catch (Exception e) {
       return Mono.error(new RqueueNatsException(
           "Failed to provision stream for reactive scheduled enqueue id="
@@ -432,7 +430,7 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
           e));
     }
     String schedSubject = schedSubjectFor(q, m.getId());
-    Headers headers = buildSchedulingHeaders(m, delayMs, workSubject);
+    addSchedulingHeaders(headers, m, delayMs, workSubject);
     byte[] payload;
     try {
       payload = serdes.serialize(m);
@@ -468,27 +466,43 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
 
   @Override
   public List<RqueueMessage> pop(QueueDetail q, String consumerName, int batch, Duration wait) {
-    return popInternal(
-        streamFor(q),
-        subjectFor(q),
-        resolveConsumerName(q.getName(), consumerName),
-        batch,
-        wait,
-        resolveAckWait(q, config),
-        resolveMaxDeliver(q, config));
+    return pop(q, null, consumerName, batch, wait);
   }
 
   @Override
   public List<RqueueMessage> pop(
       QueueDetail q, String priority, String consumerName, int batch, Duration wait) {
-    return popInternal(
-        streamFor(q, priority),
-        subjectFor(q, priority),
-        resolveConsumerName(q.getName(), consumerName),
-        batch,
-        wait,
-        resolveAckWait(q, config),
-        resolveMaxDeliver(q, config));
+    NatsPartitions partitions = NatsPartitions.of(config, q);
+    partitions.checkPriority(priority);
+    String stream = streamFor(q, priority);
+    String subject = subjectFor(q, priority);
+    String group = partitions.enabled() && (consumerName == null || consumerName.isEmpty())
+        ? q.resolvedConsumerName()
+        : resolveConsumerName(q.getName(), consumerName);
+    Duration fetchWait = wait == null ? config.getDefaultFetchWait() : wait;
+    if (fetchWait == null || fetchWait.isZero() || fetchWait.isNegative()) {
+      fetchWait = MIN_FETCH_WAIT;
+    }
+    List<Message> msgs;
+    if (partitions.enabled()) {
+      PartitionPoller poller = partitionPollers.computeIfAbsent(stream + "/" + group, ignored -> {
+        // Also verify the persisted partition count for direct broker users without Spring
+        // bootstrap.
+        onQueueRegistered(q);
+        List<JetStreamSubscription> subscriptions = new ArrayList<>();
+        for (int i = 0; i < partitions.count(); i++) {
+          subscriptions.add(
+              subscription(q, stream, partitions.subject(i), partitions.durable(group, i), 1));
+        }
+        return new PartitionPoller(subscriptions);
+      });
+      msgs = poller.fetch(batch, fetchWait);
+    } else {
+      msgs = subscription(
+              q, stream, subject, group, config.getConsumerDefaults().getMaxAckPending())
+          .fetch(batch, fetchWait);
+    }
+    return decode(msgs, q.getName(), group);
   }
 
   private static String resolveConsumerName(String queueName, String consumerName) {
@@ -528,38 +542,20 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
     return config.getConsumerDefaults().getMaxDeliver();
   }
 
-  private List<RqueueMessage> popInternal(
-      String stream,
-      String subject,
-      String consumerName,
-      int batch,
-      Duration wait,
-      Duration ackWait,
-      long maxDeliver) {
-    // Honour the caller-supplied wait. Listener pollers obtain this from getPollWait(), so NATS
-    // can use rqueue.nats.consumer.fetch-wait for long polling while keeping the listener
-    // pollingInterval as its idle sleep. Only fall back when the caller didn't express a
-    // preference; zero/negative waits are rounded up to the JetStream minimum.
-    Duration fetchWait;
-    if (wait == null) {
-      fetchWait = config.getDefaultFetchWait();
-    } else if (wait.isZero() || wait.isNegative()) {
-      fetchWait = MIN_FETCH_WAIT;
-    } else {
-      fetchWait = wait;
-    }
+  private JetStreamSubscription subscription(
+      QueueDetail q, String stream, String subject, String consumerName, long maxAckPending) {
     String key = stream + "/" + consumerName;
-    JetStreamSubscription sub = subscriptionCache.computeIfAbsent(key, k -> {
-      // NatsStreamValidator provisions the stream and consumer at bootstrap (RqueueBootstrapEvent).
+    return subscriptionCache.computeIfAbsent(key, k -> {
+      // NatsStreamValidator provisions the stream and consumer at bootstrap.
       // NatsProvisioner caches both, so ensureConsumer here is a map lookup — no backend call.
       try {
         String actualConsumerName = provisioner.ensureConsumer(
             stream,
             consumerName,
             subject, // filter: consumer only receives work-subject messages, not sched entries
-            ackWait,
-            maxDeliver,
-            config.getConsumerDefaults().getMaxAckPending());
+            resolveAckWait(q, config),
+            resolveMaxDeliver(q, config),
+            maxAckPending);
         PullSubscribeOptions opts = PullSubscribeOptions.bind(stream, actualConsumerName);
         // The filter is set on the consumer itself; pass null here so the NATS client does not
         // re-validate the subject against the consumer filter at subscribe time — SUB-90011
@@ -570,22 +566,23 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
             "Failed to bind pull subscription stream=" + stream + " consumer=" + consumerName, e);
       }
     });
+  }
 
-    List<Message> msgs = sub.fetch(batch, fetchWait);
+  private List<RqueueMessage> decode(List<Message> msgs, String queue, String consumerName) {
     List<RqueueMessage> out = new ArrayList<>(msgs.size());
     for (Message nm : msgs) {
       try {
         RqueueMessage rm = serdes.deserialize(nm.getData(), RqueueMessage.class);
         enrichFromDelivery(rm, nm);
         if (rm.getId() != null) {
-          inFlight.put(inFlightKey(consumerName, rm.getId()), nm);
+          inFlight.put(new DeliveryKey(queue, consumerName, rm.getId()), nm);
         }
         out.add(rm);
       } catch (RuntimeException | IOException e) {
         log.log(
             Level.WARNING,
             "Failed to deserialize JetStream payload on subject "
-                + subject
+                + nm.getSubject()
                 + "; nak'ing for redelivery",
             e);
         try {
@@ -603,7 +600,7 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
     if (m.getId() == null) {
       return false;
     }
-    Message nm = inFlight.remove(inFlightKey(q.resolvedConsumerName(), m.getId()));
+    Message nm = inFlight.remove(new DeliveryKey(q.getName(), q.resolvedConsumerName(), m.getId()));
     if (nm == null) {
       return false;
     }
@@ -628,7 +625,7 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
     if (m.getId() == null) {
       return false;
     }
-    Message nm = inFlight.get(inFlightKey(q.resolvedConsumerName(), m.getId()));
+    Message nm = inFlight.get(new DeliveryKey(q.getName(), q.resolvedConsumerName(), m.getId()));
     if (nm == null) {
       return false;
     }
@@ -649,7 +646,7 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
     if (m.getId() == null) {
       return false;
     }
-    Message nm = inFlight.remove(inFlightKey(q.resolvedConsumerName(), m.getId()));
+    Message nm = inFlight.remove(new DeliveryKey(q.getName(), q.resolvedConsumerName(), m.getId()));
     if (nm == null) {
       return false;
     }
@@ -664,27 +661,22 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
       RqueueMessage old,
       RqueueMessage updated,
       long delayMs) {
-    // Ack the original NATS message so it is removed from the source stream.
-    if (old.getId() != null) {
-      Message nm = inFlight.remove(inFlightKey(source.resolvedConsumerName(), old.getId()));
-      if (nm != null) {
-        nm.ack();
-      }
-    }
     // targetQueue is the configured deadLetterQueue name (e.g. "job-morgue"). Map it to a NATS
     // stream and subject using the same prefix convention as any other queue.
-    // NATS JetStream has no server-side delayed publish, so delayMs is ignored.
+    // DLQ transfers publish immediately.
     String dlqStream = config.getStreamPrefix() + targetQueue;
-    String dlqSubject = config.getSubjectPrefix() + targetQueue;
-    Headers headers = new Headers();
+    NatsPartitions destination = NatsPartitions.destination(config, targetQueue);
+    Headers headers = deliveryHeaders(source, old);
     if (updated.getId() != null) {
       headers.add("Nats-Msg-Id", updated.getId() + "-dlq");
     }
     try {
-      provisioner.ensureStream(
-          dlqStream, List.of(dlqSubject), QueueType.QUEUE, "rqueue DLQ for queue: " + targetQueue);
+      destination.ensureStream(
+          provisioner, dlqStream, QueueType.QUEUE, "rqueue DLQ for queue: " + targetQueue, false);
       byte[] payload = serdes.serialize(updated);
-      js.publish(dlqSubject, headers, payload);
+      js.publish(destination.route(headers), headers, payload);
+      // Keep the partition blocked until the DLQ has accepted the failed head.
+      ack(source, old);
     } catch (IOException | JetStreamApiException e) {
       throw new RqueueNatsException(
           "Failed to move message id=" + old.getId() + " to DLQ stream=" + dlqStream, e);
@@ -728,6 +720,10 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
       long lastSeq = info.getStreamState().getLastSequence();
       if (lastSeq < firstSeq) {
         return Collections.emptyList();
+      }
+      if (q.getPartitionCount() > 0) {
+        return peekPartitions(
+            NatsPartitions.of(config, q), stream, consumerName, offset, count, firstSeq, lastSeq);
       }
       // Consumer-aware base sequence for Limits-retention streams: when a consumerName is
       // provided, start from that consumer's lowest unacked sequence (ackFloor + 1) so the
@@ -777,6 +773,78 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
     }
   }
 
+  // Each filter has a different ack floor. Merge the remaining subject sequences without
+  // scanning through potentially large stretches of already processed tenant history.
+  private List<RqueueMessage> peekPartitions(
+      NatsPartitions partitions,
+      String stream,
+      String group,
+      long offset,
+      long count,
+      long firstSeq,
+      long lastSeq)
+      throws IOException, JetStreamApiException {
+    PriorityQueue<MessageInfo> heads =
+        new PriorityQueue<>(Comparator.comparingLong(MessageInfo::getSeq));
+    for (int i = 0; i < partitions.count(); i++) {
+      long start = firstSeq;
+      if (group != null && !group.isEmpty()) {
+        try {
+          ConsumerInfo ci = jsm.getConsumerInfo(stream, partitions.durable(group, i));
+          start = Math.max(start, ci.getAckFloor().getStreamSequence() + 1);
+        } catch (JetStreamApiException e) {
+          if (e.getErrorCode() != 404) {
+            throw e;
+          }
+        }
+      }
+      addNext(heads, stream, partitions.subject(i), start, lastSeq);
+    }
+    List<RqueueMessage> out = new ArrayList<>();
+    while (!heads.isEmpty() && out.size() < count) {
+      MessageInfo head = heads.remove();
+      if (offset-- <= 0) {
+        out.add(serdes.deserialize(head.getData(), RqueueMessage.class));
+      }
+      if (out.size() < count) {
+        addNext(heads, stream, head.getSubject(), head.getSeq() + 1, lastSeq);
+      }
+    }
+    return out;
+  }
+
+  private void addNext(
+      PriorityQueue<MessageInfo> heads, String stream, String subject, long seq, long lastSeq)
+      throws IOException, JetStreamApiException {
+    if (seq > lastSeq) {
+      return;
+    }
+    try {
+      MessageInfo next = jsm.getNextMessage(stream, seq, subject);
+      if (next.getSeq() <= lastSeq) {
+        heads.add(next);
+      }
+    } catch (JetStreamApiException e) {
+      if (e.getApiErrorCode() != 10037) { // No message left for this filter.
+        throw e;
+      }
+    }
+  }
+
+  private Map<String, SubscriberView> partitionSubscribers(String stream)
+      throws IOException, JetStreamApiException {
+    Map<String, SubscriberView> groups = new LinkedHashMap<>();
+    for (ConsumerInfo ci : jsm.getConsumers(stream)) {
+      String group = ci.getName().replaceFirst("-partition-[0-9]+$", "");
+      groups.merge(
+          group,
+          new SubscriberView(group, ci.getNumPending(), ci.getNumAckPending()),
+          (a, b) ->
+              new SubscriberView(group, a.pending() + b.pending(), a.inFlight() + b.inFlight()));
+    }
+    return groups;
+  }
+
   @Override
   public long size(QueueDetail q) {
     String stream = streamFor(q);
@@ -794,6 +862,12 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
       // the queue-level "size" and the per-row pending counts agree on what "outstanding"
       // means.
       if (retention == io.nats.client.api.RetentionPolicy.Limits) {
+        if (q.getPartitionCount() > 0) {
+          return partitionSubscribers(stream).values().stream()
+              .mapToLong(view -> view.pending() + view.inFlight())
+              .max()
+              .orElse(info.getStreamState().getMsgCount());
+        }
         return approximateLimitsPending(stream, info);
       }
       return info.getStreamState().getMsgCount();
@@ -887,6 +961,9 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
       io.nats.client.api.StreamInfo info = jsm.getStreamInfo(stream);
       io.nats.client.api.RetentionPolicy retention =
           info.getConfiguration() != null ? info.getConfiguration().getRetentionPolicy() : null;
+      if (q.getPartitionCount() > 0) {
+        return new ArrayList<>(partitionSubscribers(stream).values());
+      }
       boolean pendingIsShared = retention != io.nats.client.api.RetentionPolicy.Limits;
       long sharedPending = info.getStreamState().getMsgCount();
       List<String> consumers = jsm.getConsumerNames(stream);
@@ -940,6 +1017,11 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
         // WorkQueue (and any future single-pool retention) doesn't have per-consumer pending.
         return null;
       }
+      if (q.getPartitionCount() > 0) {
+        Map<String, Long> pending = new LinkedHashMap<>();
+        partitionSubscribers(stream).forEach((name, view) -> pending.put(name, view.pending()));
+        return pending;
+      }
       long lastSeq = info.getStreamState().getLastSequence();
       List<String> consumers = jsm.getConsumerNames(stream);
       if (consumers == null || consumers.isEmpty()) {
@@ -991,9 +1073,8 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
 
   @Override
   public void onQueueRegistered(QueueDetail q) {
-    String stream = streamFor(q);
-    String subject = subjectFor(q);
-    provisioner.ensureStream(stream, List.of(subject), q.getType(), streamDescription(q));
+    NatsPartitions.of(config, q)
+        .ensureStream(provisioner, streamFor(q), q.getType(), streamDescription(q), false);
   }
 
   /**
@@ -1067,8 +1148,8 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
    *   <li>{@code Nats-Rollup: sub} — replaces any existing schedule for this subject (idempotent)
    * </ul>
    */
-  private Headers buildSchedulingHeaders(RqueueMessage m, long delayMs, String workSubject) {
-    Headers headers = new Headers();
+  private void addSchedulingHeaders(
+      Headers headers, RqueueMessage m, long delayMs, String workSubject) {
     if (m.getId() != null) {
       // Dedup key: id-at-processAt for scheduled messages (processAt > 0).
       //   - Each period of a recurring message has a unique processAt → unique key → no
@@ -1095,7 +1176,6 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
     if (m.isPeriodic()) {
       headers.add(HDR_PERIOD, String.valueOf(m.getPeriod()));
     }
-    return headers;
   }
 
   /**
@@ -1200,6 +1280,7 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
         // ignore
       }
     }
+    partitionPollers.clear();
     subscriptionCache.clear();
     inFlight.clear();
   }
@@ -1225,8 +1306,7 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
    */
   public AutoCloseable installDeadLetterBridge(QueueDetail q, String consumerName) {
     provisionDlq(q);
-    String advisorySubject =
-        "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES." + streamFor(q) + "." + consumerName;
+    String advisoryPrefix = "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES." + streamFor(q) + ".";
     String dlqSubject = dlqSubjectFor(q);
     String stream = streamFor(q);
     Dispatcher d = connection.createDispatcher(advisoryMsg -> {
@@ -1249,7 +1329,10 @@ public class JetStreamMessageBroker implements MessageBroker, AutoCloseable {
             Level.WARNING, "Failed to bridge max-delivery advisory to DLQ for stream=" + stream, e);
       }
     });
-    d.subscribe(advisorySubject);
+    NatsPartitions partitions = NatsPartitions.of(config, q);
+    for (int i = 0; i < partitions.consumerCount(); i++) {
+      d.subscribe(advisoryPrefix + partitions.durable(consumerName, i));
+    }
     return () -> {
       try {
         connection.closeDispatcher(d);

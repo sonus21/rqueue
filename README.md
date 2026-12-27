@@ -316,6 +316,15 @@ to confirm the stream exists. As long as the JetStream credentials allow `add_st
 `kv_create`, nothing needs to be created ahead of time. For locked-down accounts see the
 "Pre-creating streams" / "Pre-creating buckets" subsections below.
 
+### Ordered processing by key
+
+Set `@RqueueListener(value = "payments", partitionCount = "4", concurrency = "4")`
+and publish with `enqueuer.enqueueWithKey("payments", accountId, payment)`.
+Each partition processes one message at a time across workers in a consumer group.
+Different partitions can run concurrently. Leave `partitionCount` unset for ordinary queues.
+See [ordered processing by partition key](docs/configuration/nats-configuration.md#ordered-processing-by-partition-key)
+for producer-only services, replay, retries, and migration.
+
 ### Streams per queue
 
 Each registered queue produces **one main stream**, **one DLQ stream** (when
@@ -374,6 +383,7 @@ relies on the bucket's `ttl` (NATS' name for `maxAge`), which is set once at buc
 
 | Bucket name                | Purpose                                                                 | TTL behaviour                                                                                                  | Created in                                                                                                                                                        |
 |----------------------------|-------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `rqueue-system-config` | Shared queue-name index derived from the configured key prefix and queues suffix. | No TTL. | `NatsRqueueSystemConfigDao` |
 | `rqueue-queue-config`      | Per-queue `QueueConfig` records (registered queues, DLQ wiring, flags). | No TTL. Entries persist until explicitly overwritten.                                                          | [`NatsRqueueSystemConfigDao`](rqueue-nats/src/main/java/com/github/sonus21/rqueue/nats/dao/NatsRqueueSystemConfigDao.java) (`@Conditional(NatsBackendCondition)`) |
 | `rqueue-jobs`              | `RqueueJob` execution history per message id.                           | TTL captured from the first `createJob`/`save` call's `expiry` argument; bucket-level so it applies uniformly. | [`NatsRqueueJobDao`](rqueue-nats/src/main/java/com/github/sonus21/rqueue/nats/dao/NatsRqueueJobDao.java)                                                          |
 | `rqueue-locks`             | Distributed locks (scheduler leadership, message-level locks).          | TTL captured from the first `acquireLock` call's `duration` argument.                                          | [`NatsRqueueLockManager`](rqueue-nats/src/main/java/com/github/sonus21/rqueue/nats/lock/NatsRqueueLockManager.java)                                               |
@@ -448,6 +458,7 @@ it created the bucket itself.
 
 ```bash
 # State that must persist (no TTL).
+nats kv add rqueue-system-config     --replicas=3 --storage=file
 nats kv add rqueue-queue-config       --replicas=3 --storage=file
 nats kv add rqueue-message-metadata   --replicas=3 --storage=file
 

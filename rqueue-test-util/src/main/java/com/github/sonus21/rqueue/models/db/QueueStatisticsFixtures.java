@@ -21,15 +21,15 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDate;
+import lombok.experimental.UtilityClass;
 
 /**
  * Shared fixture helpers for {@link QueueStatistics}. Lives in {@code rqueue-test-util/src/main}
  * so it can be consumed by both {@code rqueue-core}'s tests and downstream backend modules
  * ({@code rqueue-redis}, {@code rqueue-nats}) that exercise dashboard/chart code.
  */
-public final class QueueStatisticsFixtures {
-
-  private QueueStatisticsFixtures() {}
+@UtilityClass
+public class QueueStatisticsFixtures {
 
   public static void validate(QueueStatistics queueStatistics, int count) {
     assertEquals(count, queueStatistics.getJobRunTime().size());

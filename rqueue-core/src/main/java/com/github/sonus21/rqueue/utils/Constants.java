@@ -17,8 +17,10 @@
 package com.github.sonus21.rqueue.utils;
 
 import com.github.sonus21.rqueue.config.RqueueConfig;
+import lombok.experimental.UtilityClass;
 
-public final class Constants {
+@UtilityClass
+public class Constants {
 
   public static final String BLANK = "";
   public static final long ONE_MILLI = 1000;
@@ -55,8 +57,6 @@ public final class Constants {
   public static final long MINIMUM_JOB_PERIOD = 1000L;
   public static final String QUEUE_CRUD_LOCK_KEY_PREFIX = "q-crud::";
   public static final String MESSAGE_LOCK_KEY_PREFIX = "msg::";
-
-  private Constants() {}
 
   public static String getQueueCrudLockKey(RqueueConfig rqueueConfig, String queueName) {
     return rqueueConfig.getLockKey(QUEUE_CRUD_LOCK_KEY_PREFIX + queueName);

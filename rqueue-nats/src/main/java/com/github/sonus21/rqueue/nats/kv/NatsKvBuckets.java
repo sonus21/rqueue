@@ -19,42 +19,69 @@ package com.github.sonus21.rqueue.nats.kv;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import lombok.experimental.UtilityClass;
 
 /**
- * Single source of truth for the JetStream KV bucket names the NATS backend depends on. Each
- * store / dao references the constant here instead of hard-coding its own copy, and
- * {@link NatsKvBucketValidator} walks {@link #ALL_BUCKETS} at
- * startup to fail fast when {@code rqueue.nats.autoCreateKvBuckets=false} and any bucket is
- * missing.
+ * Single source of truth for the JetStream KV bucket names the NATS backend depends on. Each store
+ * / dao references the constant here instead of hard-coding its own copy, and
+ * {@link NatsKvBucketValidator} walks {@link #ALL_BUCKETS} at startup to fail fast when
+ * {@code rqueue.nats.autoCreateKvBuckets=false} and any bucket is missing.
  *
  * <p>If you add a new KV-backed store, add its bucket name here.
  */
-public final class NatsKvBuckets {
+@UtilityClass
+public class NatsKvBuckets {
 
-  /** Per-queue {@code QueueConfig} records (registered queues, DLQ wiring, flags). */
+  /**
+   * Shared system metadata, including the queue-name index.
+   */
+  public static final String SYSTEM_CONFIG = "rqueue-system-config";
+
+  /**
+   * Per-queue {@code QueueConfig} records (registered queues, DLQ wiring, flags).
+   */
   public static final String QUEUE_CONFIG = "rqueue-queue-config";
 
-  /** {@code RqueueJob} execution history per message id. */
+  /**
+   * {@code RqueueJob} execution history per message id.
+   */
   public static final String JOBS = "rqueue-jobs";
 
-  /** Distributed locks (scheduler leadership, message-level locks). */
+  /**
+   * Distributed locks (scheduler leadership, message-level locks).
+   */
   public static final String LOCKS = "rqueue-locks";
 
-  /** Per-message metadata (delivery status, retry count, dead-letter flags). */
+  /**
+   * Per-message metadata (delivery status, retry count, dead-letter flags).
+   */
   public static final String MESSAGE_METADATA = "rqueue-message-metadata";
 
-  /** Worker process info (host, pid, version, last-seen). */
+  /**
+   * Worker process info (host, pid, version, last-seen).
+   */
   public static final String WORKERS = "rqueue-workers";
 
-  /** Per-(queue, worker) heartbeats. Keys flattened as {@code <queue>__<worker>}. */
+  /**
+   * Per-(queue, worker) heartbeats. Keys flattened as {@code <queue>__<worker>}.
+   */
   public static final String WORKER_HEARTBEATS = "rqueue-worker-heartbeats";
 
-  /** Per-queue daily execution statistics (success, discard, DLQ, retry, run-time). */
+  /**
+   * Per-queue daily execution statistics (success, discard, DLQ, retry, run-time).
+   */
   public static final String QUEUE_STATS = "rqueue-queue-stats";
 
-  /** All buckets the NATS backend will use, in stable order. */
+  /**
+   * All buckets the NATS backend will use, in stable order.
+   */
   public static final List<String> ALL_BUCKETS = Collections.unmodifiableList(Arrays.asList(
-      QUEUE_CONFIG, JOBS, LOCKS, MESSAGE_METADATA, WORKERS, WORKER_HEARTBEATS, QUEUE_STATS));
-
-  private NatsKvBuckets() {}
+      SYSTEM_CONFIG,
+      QUEUE_CONFIG,
+      JOBS,
+      LOCKS,
+      MESSAGE_METADATA,
+      WORKERS,
+      WORKER_HEARTBEATS,
+      QUEUE_STATS));
 }

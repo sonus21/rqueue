@@ -929,6 +929,12 @@ public class RqueueHtmlRenderer {
           ? "<i class=\"bx bx-infinite\"></i> Unbounded"
           : esc(config.getConcurrency().getMin()) + "–"
               + esc(config.getConcurrency().getMax());
+      String partitionsHtml = config.getPartitionCount() > 0
+          ? """
+            <div class="qd-config-cell"><span class="qd-config-label"><i class="bx bx-layer"></i> Partitions</span><span class="qd-config-value">%d</span></div>
+            """
+              .formatted(config.getPartitionCount())
+          : "";
       String retryHtml = config.isUnlimitedRetry()
           ? "<i class=\"bx bx-infinite\"></i> Unlimited"
           : esc(config.getNumRetry());
@@ -941,6 +947,7 @@ public class RqueueHtmlRenderer {
           """
           <div class="qd-config">
             <div class="qd-config-cell"><span class="qd-config-label"><i class="bx bx-sitemap"></i> Concurrency</span><span class="qd-config-value">%s</span></div>
+            %s
             <div class="qd-config-cell"><span class="qd-config-label"><i class="bx bx-refresh"></i> Retries</span><span class="qd-config-value">%s</span></div>
             <div class="qd-config-cell"><span class="qd-config-label"><i class="bx bx-time-five"></i> Visibility</span><span class="qd-config-value">%s</span></div>
             <div class="qd-config-cell"><span class="qd-config-label"><i class="bx bx-skull"></i> DLQ</span><span class="qd-config-value">%s</span></div>
@@ -950,6 +957,7 @@ public class RqueueHtmlRenderer {
           """
               .formatted(
                   concHtml,
+                  partitionsHtml,
                   retryHtml,
                   fmtDuration(config.getVisibilityTimeout()),
                   dlqHtml,

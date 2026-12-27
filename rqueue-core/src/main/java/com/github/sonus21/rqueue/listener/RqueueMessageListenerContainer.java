@@ -303,6 +303,11 @@ public class RqueueMessageListenerContainer
         if (messageBroker != null) {
           messageBroker.validateQueueName(queue);
         }
+        if (mappingInformation.getPartitionCount() > 0
+            && (messageBroker == null || !messageBroker.supportsPartitioning())) {
+          throw new IllegalStateException(
+              "Broker does not support partitionCount for queue " + queue);
+        }
         for (QueueDetail queueDetail : getQueueDetail(queue, mappingInformation)) {
           EndpointRegistry.register(queueDetail);
         }
@@ -498,6 +503,7 @@ public class RqueueMessageListenerContainer
         .deadLetterConsumerEnabled(mappingInformation.isDeadLetterConsumerEnabled())
         .concurrency(mappingInformation.getConcurrency())
         .batchSize(mappingInformation.getBatchSize())
+        .partitionCount(mappingInformation.getPartitionCount())
         .active(mappingInformation.isActive())
         .numRetry(numRetry)
         .priority(priority)

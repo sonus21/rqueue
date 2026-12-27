@@ -25,13 +25,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import lombok.experimental.UtilityClass;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-public final class HttpUtils {
-
-  private HttpUtils() {}
-
+@UtilityClass
+public class HttpUtils {
   private static HttpClient buildClient(RqueueConfig rqueueConfig) {
     HttpClient.Builder builder =
         HttpClient.newBuilder().connectTimeout(Duration.ofMillis(2 * Constants.ONE_MILLI_INT));

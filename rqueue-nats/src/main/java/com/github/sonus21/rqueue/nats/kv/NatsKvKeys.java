@@ -9,10 +9,13 @@
  */
 package com.github.sonus21.rqueue.nats.kv;
 
-/** Utility methods for converting rqueue keys into NATS JetStream KV keys. */
-public final class NatsKvKeys {
+import lombok.experimental.UtilityClass;
 
-  private NatsKvKeys() {}
+/**
+ * Utility methods for converting rqueue keys into NATS JetStream KV keys.
+ */
+@UtilityClass
+public class NatsKvKeys {
 
   /**
    * NATS KV keys do not need Redis Cluster hash tags. Strip any {@code {name}} tag first, then

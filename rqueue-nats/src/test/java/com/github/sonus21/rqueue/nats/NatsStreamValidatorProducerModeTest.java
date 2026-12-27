@@ -9,10 +9,13 @@
  */
 package com.github.sonus21.rqueue.nats;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -28,6 +31,9 @@ import com.github.sonus21.rqueue.nats.internal.NatsProvisioner;
 import com.github.sonus21.rqueue.nats.js.NatsStreamValidator;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -67,6 +73,52 @@ class NatsStreamValidatorProducerModeTest {
             anyString(), anyString(), anyString(), any(), anyLong(), anyLong()))
         .thenReturn("rqueue-consumer");
     natsConfig = RqueueNatsConfig.defaults();
+  }
+
+  @AfterEach
+  void clearQueues() {
+    EndpointRegistry.delete();
+  }
+
+  @Test
+  void failedStreamProvisioningSkipsItsConsumersAndIdentifiesTheSubject() {
+    EndpointRegistry.register(queue("orders"));
+    doThrow(new RqueueNatsException("denied"))
+        .when(provisioner)
+        .ensureStream(eq("rqueue-js-orders"), any(), any(), any());
+
+    var validator = new NatsStreamValidator(provisioner, natsConfig);
+    var failure = assertThrows(IllegalStateException.class, validator::afterSingletonsInstantiated);
+    assertTrue(
+        failure.getMessage().contains("rqueue-js-orders (subject rqueue.js.orders): denied"));
+    verify(provisioner, never())
+        .ensureConsumer(anyString(), anyString(), anyString(), any(), anyLong(), anyLong());
+  }
+
+  @Test
+  void priorityAndDeadLetterStreamsDoNotGetExtraConsumers() {
+    EndpointRegistry.register(QueueDetail.builder()
+        .name("orders")
+        .active(true)
+        .priority(Map.of("high", 5))
+        .deadLetterQueueName("failed")
+        .build());
+    new NatsStreamValidator(provisioner, natsConfig).afterSingletonsInstantiated();
+
+    verify(provisioner)
+        .ensureStream(
+            eq("rqueue-js-orders_high"),
+            eq(List.of("rqueue.js.orders_high")),
+            eq(QueueType.QUEUE),
+            anyString());
+    verify(provisioner)
+        .ensureStream(
+            eq("rqueue-js-failed"),
+            eq(List.of("rqueue.js.failed")),
+            eq(QueueType.QUEUE),
+            anyString());
+    verify(provisioner)
+        .ensureConsumer(anyString(), anyString(), anyString(), any(), anyLong(), anyLong());
   }
 
   @Test

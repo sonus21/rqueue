@@ -27,6 +27,11 @@ import reactor.core.publisher.Mono;
  * Internal SPI. Subject to change. Application code must not depend on this directly.
  */
 public interface MessageBroker {
+  /** Whether this backend can guarantee ordered delivery per partition. */
+  default boolean supportsPartitioning() {
+    return false;
+  }
+
   void enqueue(QueueDetail q, RqueueMessage m);
 
   /**
