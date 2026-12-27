@@ -8,6 +8,42 @@ layout: default
 
 All notable user-facing changes to this project are documented in this file.
 
+## Release [4.1.0] 2026-12-27
+
+{: .highlight}
+Rqueue 4.1.0 adds ordered processing by key on NATS JetStream and restores
+dashboard queue discovery across applications sharing Redis or NATS.
+
+### Features
+
+* **Ordered NATS partitions** — set `partitionCount = "4"` on
+  `@RqueueListener` and publish with `enqueueWithKey("payments", accountId, payment)`.
+  Workers process payments for the same account in order while other
+  partitions run in parallel. A retry blocks only its partition. Leave
+  `partitionCount` unset to keep ordinary delivery.
+* **Keyed publishing and replay** — both synchronous and reactive enqueuers
+  support keyed sends, retries, and scheduling. Rqueue preserves the routing
+  hash through periodic deliveries and dead-letter redrive. In stream mode,
+  a new consumer group can replay retained events in partition order.
+* **Queue details** — the dashboard shows the saved partition count for
+  partitioned queues.
+
+### Fixes
+
+* **Shared dashboard queue discovery** ([#309](https://github.com/sonus21/rqueue/issues/309)) —
+  the Queues page, Explore view, and charts once again include queues consumed
+  by other applications sharing the same Redis or NATS backend, even when the
+  dashboard application has no local listeners.
+
+### Upgrade notes
+
+* Restart workers after upgrading to register their queues and refresh saved
+  metadata. If NATS bucket creation is disabled, pre-create
+  `rqueue-system-config` without a TTL.
+* To enable, disable, or resize partitions on an existing queue, drain it
+  and migrate to a new stream. Delivery remains at least once, so keep
+  handlers idempotent. See the [NATS partitioning guide](https://sonus21.github.io/rqueue/configuration/nats-configuration/#ordered-processing-by-partition-key).
+
 ## Release [4.0.0] 2026-10-30
 
 {: .highlight}
@@ -645,6 +681,8 @@ Breaking change, for migration [see](./migration#1x-to-2x)
 [2.13.1]: https://repo1.maven.org/maven2/com/github/sonus21/rqueue-core/2.13.1-RELEASE
 
 [4.0.0]: https://repo1.maven.org/maven2/com/github/sonus21/rqueue-core/4.0.0-RELEASE
+
+[4.1.0]: https://repo1.maven.org/maven2/com/github/sonus21/rqueue-core/4.1.0
 
 [122]: https://github.com/sonus21/rqueue/issues/122
 [193]: https://github.com/sonus21/rqueue/issues/193
