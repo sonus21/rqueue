@@ -20,6 +20,7 @@ import static com.github.sonus21.rqueue.utils.TimeoutUtils.waitFor;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -173,6 +174,17 @@ class RqueueMessageListenerContainerTest extends TestBase {
     assertEquals(
         "testExecutor",
         ((ThreadPoolTaskExecutor) container.getTaskExecutor()).getThreadNamePrefix());
+  }
+
+  @Test
+  void partitionedListenerRequiresBrokerSupportBeforeRegistration() {
+    var partitioned = mapping(slowQueue, 1, null).toBuilder().partitionCount(4).build();
+    doReturn(handlerMap(partitioned)).when(rqueueMessageHandler).getHandlerMethodMap();
+
+    var failure = assertThrows(IllegalStateException.class, container::afterPropertiesSet);
+    assertTrue(failure.getMessage().contains("partitionCount"));
+    assertTrue(failure.getMessage().contains(slowQueue));
+    assertTrue(EndpointRegistry.getAllForQueue(slowQueue).isEmpty());
   }
 
   @Test

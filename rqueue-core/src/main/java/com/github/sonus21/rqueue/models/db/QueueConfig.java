@@ -57,6 +57,9 @@ public class QueueConfig extends SerializableBase {
   private boolean paused;
   private MinMax<Integer> concurrency;
 
+  /** Zero for ordinary queues and records saved before partitioning was supported. */
+  private int partitionCount;
+
   @JsonProperty("deadLetterQueuesV2")
   private List<DeadLetterQueue> deadLetterQueues;
 
@@ -107,6 +110,14 @@ public class QueueConfig extends SerializableBase {
       return true;
     }
     return false;
+  }
+
+  public boolean updatePartitionCount(int partitionCount) {
+    if (this.partitionCount == partitionCount) {
+      return false;
+    }
+    this.partitionCount = partitionCount;
+    return true;
   }
 
   public boolean updateConcurrency(MinMax<Integer> concurrency) {

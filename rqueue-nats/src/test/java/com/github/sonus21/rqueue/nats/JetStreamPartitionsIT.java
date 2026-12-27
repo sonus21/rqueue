@@ -132,10 +132,12 @@ class JetStreamPartitionsIT extends AbstractJetStreamIT {
       broker.enqueue(live, event("a1", "A"));
       broker.enqueue(live, event("a2", "A"));
       broker.enqueue(live, event("d1", "D"));
-      var batch = broker.pop(live, "live", 10, Duration.ofSeconds(1));
+      // An omitted consumer name must resolve to this listener's configured group.
+      var batch = broker.pop(live, null, 10, Duration.ofSeconds(1));
       assertEquals(
           List.of("a1", "d1"), batch.stream().map(RqueueMessage::getId).sorted().toList());
       assertEquals(List.of(new SubscriberView("live", 1, 2)), broker.subscribers(live));
+      assertEquals(Map.of("live", 1L), broker.consumerPendingSizes(live));
       assertEquals(3, broker.size(live));
       assertEquals(
           List.of("a2", "d1"),

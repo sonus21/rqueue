@@ -13,8 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.sonus21.rqueue.annotation.RqueueListener;
-import com.github.sonus21.rqueue.core.PartitionedRqueueMessageEnqueuer;
-import com.github.sonus21.rqueue.core.ReactivePartitionedRqueueMessageEnqueuer;
+import com.github.sonus21.rqueue.core.ReactiveRqueueMessageEnqueuer;
 import com.github.sonus21.rqueue.core.RqueueEndpointManager;
 import com.github.sonus21.rqueue.core.RqueueMessageEnqueuer;
 import io.nats.client.JetStreamManagement;
@@ -54,10 +53,7 @@ class NatsPartitionedListenerE2EIT extends AbstractNatsBootIT {
   }
 
   @Autowired
-  RqueueMessageEnqueuer regular;
-
-  @Autowired
-  PartitionedRqueueMessageEnqueuer producer;
+  RqueueMessageEnqueuer producer;
 
   @Autowired
   RqueueEndpointManager endpoints;
@@ -66,7 +62,7 @@ class NatsPartitionedListenerE2EIT extends AbstractNatsBootIT {
   JetStreamManagement jsm;
 
   @Autowired
-  ReactivePartitionedRqueueMessageEnqueuer reactive;
+  ReactiveRqueueMessageEnqueuer reactive;
 
   @Autowired
   Payments listener;
@@ -74,7 +70,7 @@ class NatsPartitionedListenerE2EIT extends AbstractNatsBootIT {
   @Test
   void producerOnlyQueueRoutesWithoutStartingConsumers() throws Exception {
     endpoints.registerQueue("external", 4);
-    assertThat(regular.enqueueWithKey("external", "tenant-a", "id-external", "payload"))
+    assertThat(producer.enqueueWithKey("external", "tenant-a", "id-external", "payload"))
         .isTrue();
     String stream = "rqueue-js-partitionE2E-external";
     var stored = jsm.getMessage(stream, 1);
@@ -98,7 +94,7 @@ class NatsPartitionedListenerE2EIT extends AbstractNatsBootIT {
     assertThat(jsm.getConsumerNames("rqueue-js-partitionE2E-payments")).hasSize(4);
     assertThatThrownBy(() -> producer.enqueueWithKey("payments", " ", "blank key"))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> regular.enqueue("payments", "missing key"))
+    assertThatThrownBy(() -> producer.enqueue("payments", "missing key"))
         .isInstanceOf(IllegalArgumentException.class);
     try {
       assertThat(producer.enqueueWithKey("payments", "A", "debit")).isNotNull();

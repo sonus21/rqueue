@@ -92,11 +92,15 @@ class NatsRqueueSystemConfigDaoIT extends AbstractJetStreamIT {
         config("custom::queues"));
     assertEquals(Collections.emptyList(), dashboard.getQueueNames());
 
-    dao.saveQConfig(sample("app-a", "queue-a"));
+    QueueConfig partitioned = sample("app-a", "queue-a");
+    partitioned.setPartitionCount(4);
+    dao.saveQConfig(partitioned);
     dao.registerQueueNames(Collections.singletonList("queue-a"));
+    assertEquals(4, dashboard.getConfigByName("queue-a").getPartitionCount());
     assertEquals(Collections.singletonList("queue-a"), dashboard.getQueueNames());
     dao.saveQConfig(sample("app-b", "queue#b"));
     dao.registerQueueNames(Collections.singletonList("queue#b"));
+    assertEquals(0, dashboard.getConfigByName("queue#b").getPartitionCount());
     assertEquals(
         new HashSet<>(Arrays.asList("queue-a", "queue#b")),
         new HashSet<>(dashboard.getQueueNames()));

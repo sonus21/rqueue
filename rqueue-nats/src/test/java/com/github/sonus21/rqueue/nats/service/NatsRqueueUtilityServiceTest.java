@@ -274,7 +274,7 @@ class NatsRqueueUtilityServiceTest {
         QueueDetail.builder().name("orders").partitionCount(2).build());
     byte[] payload = "msg".getBytes();
     MessageMoveRequest request =
-        new MessageMoveRequest("failed", DataType.LIST, "orders", DataType.LIST);
+        new MessageMoveRequest("failed", DataType.LIST, "rqueue-js-orders", DataType.LIST);
     StreamInfo stream = Mockito.mock(StreamInfo.class);
     StreamState state = Mockito.mock(StreamState.class);
     when(state.getFirstSequence()).thenReturn(1L);

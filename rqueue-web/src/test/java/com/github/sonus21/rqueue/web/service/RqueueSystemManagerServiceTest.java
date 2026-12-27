@@ -124,6 +124,13 @@ class RqueueSystemManagerServiceTest extends TestBase {
   }
 
   @Test
+  void emptyQueueSelectionSkipsConfigLookup() {
+    assertTrue(
+        rqueueSystemManagerService.getQueueConfigs(Collections.emptyList()).isEmpty());
+    verifyNoInteractions(rqueueSystemConfigDao);
+  }
+
+  @Test
   void getQueueConfigs() {
     doReturn("__rq::queues").when(rqueueConfig).getQueuesKey();
     doReturn(Arrays.asList(slowQueue, fastQueue)).when(rqueueStringDao).readFromSet("__rq::queues");

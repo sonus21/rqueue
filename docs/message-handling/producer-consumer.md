@@ -8,18 +8,15 @@ permalink: /producer-consumer
 ---
 
 
-Rqueue provides an abstraction over Redis for Producer/Consumer patterns, 
-supporting two main types of queues:
-
-* **General Queue**: A standard First-In-First-Out (FIFO) queue.
-* **Delayed Queue**: A priority-based queue for scheduled tasks.
-
-Rqueue is designed to handle various messaging scenarios and high-throughput workloads.
+Rqueue supports Redis and NATS JetStream. Use `enqueue` for immediate work and
+`enqueueIn` to delay delivery. With NATS, you can also
+[process messages sequentially by key]({% link configuration/nats-configuration.md %}#ordered-processing-by-partition-key)
+while other partitions run in parallel.
 
 For a deeper dive into the architectural decisions, see 
 [Introducing Rqueue: Redis Queue][Introducing Rqueue].
 
-## Rqueue Architecture
+## Redis architecture
 
 The Rqueue broker handles both scheduled task management and direct communication with 
 Redis. In a standard setup, an application instance acts as both a producer and a 
@@ -54,7 +51,7 @@ process is complete.
 ```java
 
 @Component
-class AppMessageSender implements ApplicationListener<RqueueBootStrapEvent> {
+class AppMessageSender implements ApplicationListener<RqueueBootstrapEvent> {
 
   @Autowired
   private RqueueEndpointManager rqueueEndpointManager;
@@ -75,6 +72,25 @@ class AppMessageSender implements ApplicationListener<RqueueBootStrapEvent> {
   }
 } 
 ```
+
+### Registering a partitioned NATS queue
+
+If a separate service owns the listener, register the same partition count
+in your producer's startup callback before the first publish.
+
+```java
+@EventListener
+public void registerPayments(RqueueBootstrapEvent event) {
+    if (event.isStartup()) {
+        endpointManager.registerQueue("payments", 4);
+    }
+}
+```
+
+Then call `enqueuer.enqueueWithKey("payments", accountId, payment)` on your existing
+`RqueueMessageEnqueuer`. To publish to a replayable stream, register it with
+`endpointManager.registerQueue("tenant-events", QueueType.STREAM, 4)`.
+See [replaying tenant events]({% link configuration/nats-configuration.md %}#replay-tenant-events).
 
 ### Split Producer/Consumer Clusters
 

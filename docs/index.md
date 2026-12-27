@@ -39,6 +39,7 @@ and minimal setup.
   * Prioritize workloads with group-level queue priority and weighted, strict, or hard strict ordering
   * Fan out the same message to multiple listeners
   * Poll messages in batches for higher throughput
+  * [Process NATS messages in order by account or tenant]({% link configuration/nats-configuration.md %}#ordered-processing-by-partition-key)
 
 * **Consumers and scale**
   * Use annotation-driven listeners with Spring beans
@@ -169,8 +170,7 @@ public class Application {
 
 To use NATS JetStream instead of Redis, add `rqueue-nats` alongside the starter, set
 `rqueue.backend=nats`, and point `rqueue.nats.connection.url` at a JetStream-enabled server.
-No `RedisConnectionFactory` bean is required. All listener, producer, and middleware APIs work
-without any code changes.
+No `RedisConnectionFactory` bean is required.
 
 ```properties
 rqueue.backend=nats
@@ -179,7 +179,7 @@ rqueue.nats.connection.url=nats://localhost:4222
 
 Delayed and periodic scheduling (`enqueueIn`, `enqueueAt`, `enqueuePeriodic`) is supported on
 **NATS ≥ 2.12**. Rqueue detects the server version at startup and enables scheduling
-automatically when available. On older servers those calls throw `UnsupportedOperationException`.
+automatically when available.
 
 {: .note }
 See [NATS Configuration](configuration/nats-configuration) for the full reference — connection
@@ -231,6 +231,14 @@ public class MessageService {
   }
 }
 ```
+
+### Ordered publishing on NATS
+
+Use `rqueueMessageEnqueuer.enqueueWithKey("payments", accountId, payment)`
+with `@RqueueListener(value = "payments", partitionCount = "4", concurrency = "4")`.
+Payments for the same account run sequentially. Other partitions can run concurrently.
+See [ordered processing by partition key]({% link configuration/nats-configuration.md %}#ordered-processing-by-partition-key)
+for reactive publishing, retries, and tenant replay.
 
 ### Workers and Task Listeners
 

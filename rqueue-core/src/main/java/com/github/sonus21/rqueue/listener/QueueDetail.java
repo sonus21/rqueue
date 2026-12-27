@@ -111,6 +111,7 @@ public class QueueDetail extends SerializableBase {
         .updatedOn(System.currentTimeMillis())
         .deadLetterQueues(new LinkedList<>())
         .concurrency(concurrency.toMinMax())
+        .partitionCount(partitionCount)
         .priority(Collections.unmodifiableMap(priority))
         .priorityGroup(priorityGroup)
         .systemGenerated(systemGenerated)

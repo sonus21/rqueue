@@ -50,7 +50,7 @@ fetch 1.
 On NATS, set `partitionCount = "4"` to process one message at a time in each of
 four partitions. Publish with `enqueueWithKey(queueName, partitionKey, message)`.
 The key determines which messages must wait for each other. Concurrency controls
-how many can run in parallel. See [ordered processing by partition key](nats-configuration.md#ordered-processing-by-partition-key).
+how many can run in parallel. See [ordered processing by partition key]({% link configuration/nats-configuration.md %}#ordered-processing-by-partition-key).
 
 {: .note}
 Increasing the batch size can lead to task rejection if the thread pool is too small and 

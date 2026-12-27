@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -166,6 +167,32 @@ class RqueueSystemManagerServiceImplTest extends TestBase {
             .map(QueueDetail::getName)
             .collect(java.util.stream.Collectors.toList()));
     verify(rqueueSystemConfigDao, never()).saveAllQConfig(anyList());
+  }
+
+  @Test
+  void startupBackfillsPartitionCountForExistingQueues() {
+    EndpointRegistry.delete();
+    QueueDetail payments = QueueDetail.builder()
+        .name("payments")
+        .queueName("payments")
+        .partitionCount(4)
+        .active(true)
+        .priorityGroup("")
+        .priority(Map.of())
+        .concurrency(slowQueueDetail.getConcurrency())
+        .scheduledQueueName("scheduled")
+        .completedQueueName("completed")
+        .build();
+    EndpointRegistry.register(payments);
+    QueueConfig current = payments.toConfig();
+    assertEquals(4, current.getPartitionCount());
+    QueueConfig legacy = current.toBuilder().partitionCount(0).build();
+    doReturn(List.of(legacy)).when(rqueueSystemConfigDao).findAllQConfig(anyCollection());
+
+    RqueueBootstrapEvent startup = new RqueueBootstrapEvent("Container", true);
+    rqueueSystemManagerService.onApplicationEvent(startup);
+    verify(rqueueSystemConfigDao).saveAllQConfig(List.of(current));
+    assertEquals(4, legacy.getPartitionCount());
   }
 
   @Test

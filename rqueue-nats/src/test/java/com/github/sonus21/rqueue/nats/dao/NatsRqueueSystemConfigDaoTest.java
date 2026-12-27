@@ -12,6 +12,7 @@ package com.github.sonus21.rqueue.nats.dao;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -151,6 +152,35 @@ class NatsRqueueSystemConfigDaoTest {
     dao.registerQueueNames(Collections.singletonList("queue-b"));
 
     verify(index).update(INDEX_KEY, merged, 2);
+  }
+
+  @Test
+  void registrationStopsOnNonConflictApiErrors() throws Exception {
+    byte[] initial = {1};
+    when(serdes.serialize(new String[] {"orders"})).thenReturn(initial);
+    var denied = mock(JetStreamApiException.class);
+    when(denied.getApiErrorCode()).thenReturn(10039);
+    when(index.create(INDEX_KEY, initial)).thenThrow(denied);
+
+    var failure =
+        assertThrows(IllegalStateException.class, () -> dao.registerQueueNames(List.of("orders")));
+    assertSame(denied, failure.getCause());
+    verify(index).create(INDEX_KEY, initial);
+  }
+
+  @Test
+  void persistentRevisionConflictsStopAtTheRetryLimit() throws Exception {
+    byte[] initial = {1};
+    when(serdes.serialize(new String[] {"orders"})).thenReturn(initial);
+    var conflict = mock(JetStreamApiException.class);
+    when(conflict.getApiErrorCode()).thenReturn(10071);
+    when(index.create(INDEX_KEY, initial)).thenThrow(conflict);
+
+    var failure =
+        assertThrows(IllegalStateException.class, () -> dao.registerQueueNames(List.of("orders")));
+    assertTrue(failure.getMessage().contains("retry limit"));
+    verify(index, times(100)).get(INDEX_KEY);
+    verify(index, times(100)).create(INDEX_KEY, initial);
   }
 
   @Test
